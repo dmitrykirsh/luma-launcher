@@ -2,12 +2,14 @@ package ws.luma.launcher
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
@@ -34,6 +36,8 @@ class MainActivity : Activity() {
     private lateinit var driveSync: DriveSync
     private val iconDir by lazy { File(cacheDir, "icons").apply { mkdirs() } }
     private val loader by lazy { WebViewAssetLoader.Builder().addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this)).build() }
+    private val lumaIdPattern = Regex("(?:[1-9][0-9]{0,10}|tmdb:(?:(?:movie|tv):)?[1-9][0-9]{0,15}|ao:[A-Za-z0-9][A-Za-z0-9_-]{0,179})")
+    private val lumaVideoIdPattern = Regex("(?:vk:-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}|rutube:[A-Fa-f0-9]{32})")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,7 +70,7 @@ class MainActivity : Activity() {
             }
             addJavascriptInterface(Bridge(), "Native")
         }
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         web.visibility = View.INVISIBLE
         web.postDelayed({ web.visibility = View.VISIBLE }, 3000)   // на случай, если страница не подаст сигнал
         setContentView(FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(web, FrameLayout.LayoutParams(-1, -1)) })
@@ -174,7 +178,7 @@ class MainActivity : Activity() {
         if (!pkg.matches(Regex("[A-Za-z0-9._]+"))) return null
         return try {
             val pm = packageManager
-            val ver = pm.getPackageInfo(pkg, 0).longVersionCode
+            val ver = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pm.getPackageInfo(pkg, 0))
             val f = File(iconDir, "$pkg-$ver.png")
             if (!f.exists()) {
                 val bmp = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888)
@@ -232,9 +236,13 @@ class MainActivity : Activity() {
             contentResolver.openInputStream(Uri.parse("content://ws.luma.tv.feed/home.json"))?.bufferedReader()?.use { it.readText() } ?: "{}"
         } catch (_: Exception) { "{}" }
 
-        @JavascriptInterface fun openLuma(id: Int, play: Boolean) {
+        @JavascriptInterface fun openLuma(id: String, play: Boolean) {
+            if (!lumaIdPattern.matches(id) && !(play && lumaVideoIdPattern.matches(id))) return
+            if (id.startsWith("tmdb:") && (id.substringAfterLast(':').toLongOrNull() ?: return) > 9_007_199_254_740_991L) return
+            val uri = Uri.Builder().scheme("luma").authority("open")
+                .appendQueryParameter("id", id).appendQueryParameter("play", if (play) "1" else "0").build()
             runOnUiThread {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("luma://open?id=$id&play=${if (play) 1 else 0}")).setPackage("ws.luma.tv").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                try { startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("ws.luma.tv").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
             }
         }
 
@@ -244,6 +252,9 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface fun channels(): String {
             val out = JSONObject()
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                return out.put("ok", true).put("channels", JSONArray()).put("next", JSONArray()).toString()
+            }
             try {
                 val pm = packageManager
                 val chans = LinkedHashMap<Long, JSONObject>()
@@ -302,22 +313,44 @@ class MainActivity : Activity() {
 
         /** Скачивает APK обновления (этого лаунчера или Luma TV) и открывает установщик Android. Состояние уходит в window.updState({id,state,pct,msg}). */
         @JavascriptInterface fun installUpdate(url: String, id: String) {
-            if (!url.startsWith("https://") || !id.matches(Regex("[a-z]{3,12}"))) return
-            fun st(state: String, extra: String = "") = js("window.updState && window.updState(" + JSONObject.quote("{\"id\":\"$id\",\"state\":\"$state\"$extra}") + ")")
+            val targetPackage = when (id) {
+                "launcher" -> packageName
+                "luma" -> "ws.luma.tv"
+                else -> return
+            }
+            fun state(value: String, percent: Int? = null, message: String? = null) {
+                val update = JSONObject().put("id", id).put("state", value)
+                if (percent != null) update.put("pct", percent)
+                if (message != null) update.put("msg", message)
+                js("window.updState && window.updState(" + JSONObject.quote(update.toString()) + ")")
+            }
+            if (!url.startsWith("https://")) { state("error", message = "Некорректная ссылка на обновление"); return }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                state("needperm")
+                runOnUiThread {
+                    try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) } catch (_: Exception) { }
+                }
+                return
+            }
             Thread {
                 try {
                     val f = File(cacheDir, "updates/$id-update.apk")
-                    net.download(url, f) { p -> st("downloading", ",\"pct\":$p") }
-                    if (!packageManager.canRequestPackageInstalls()) {
-                        st("needperm")
-                        runOnUiThread { try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) } catch (_: Exception) {} }
+                    net.download(url, f) { state("downloading", percent = it) }
+                    if (packageManager.getPackageArchiveInfo(f.absolutePath, 0)?.packageName != targetPackage) {
+                        state("error", message = "Скачанный APK не соответствует приложению")
                         return@Thread
                     }
                     val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
                     val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    st("installing")
-                    runOnUiThread { startActivity(i) }
-                } catch (e: Exception) { st("error", ",\"msg\":" + JSONObject.quote(e.message ?: "error")) }
+                    runOnUiThread {
+                        try {
+                            state("installing")
+                            startActivity(i)
+                        } catch (_: Exception) {
+                            state("error", message = "Не удалось открыть установщик Android")
+                        }
+                    }
+                } catch (e: Exception) { state("error", message = e.message ?: "Не удалось скачать APK") }
             }.start()
         }
 
@@ -347,7 +380,10 @@ class MainActivity : Activity() {
         } catch (_: Exception) { false }
         /** Включена ли служба кнопки «Домой» (специальные возможности). */
         @JavascriptInterface fun homeKeyOn(): Boolean = try {
-            (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").split(":").any { it.equals("$packageName/${HomeKeyService::class.java.name}", true) }
+            val component = ComponentName(this@MainActivity, HomeKeyService::class.java)
+            val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 0 &&
+                enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
         } catch (_: Exception) { false }
         /** Системный экран «Главный экран по умолчанию»: там выбирается Luma Launcher. */
         @JavascriptInterface fun openHomeSettings() { runOnUiThread { try { startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} } } }
@@ -362,7 +398,8 @@ class MainActivity : Activity() {
         @JavascriptInterface fun driveAdopt(v: String): Boolean = driveSync.adopt(v)
         @JavascriptInterface fun driveConnectCancel() { driveSync.cancelConnect() }
         @JavascriptInterface fun driveDisconnect() { driveSync.disconnect() }
-        @JavascriptInterface fun driveFetchRemote() { driveSync.fetchRemoteAsync() }
-        @JavascriptInterface fun driveUpload(json: String) { driveSync.uploadAsync(json) }
+        @JavascriptInterface fun driveFetchRemote(request: Int) { driveSync.fetchRemoteAsync(request) }
+        @JavascriptInterface fun driveUpload(json: String, request: Int) { driveSync.uploadAsync(json, request) }
+        @JavascriptInterface fun driveMarkSynced() { driveSync.markSynced() }
     }
 }

@@ -60,9 +60,10 @@ function buildReg() {
     for (const s of Object.values(feedSections())) for (const h of s.items || []) if (h.backdrop && !bd.has(h.id)) bd.set(h.id, h);
     const card = (h, o = {}) => {
       const b = h.backdrop ? h : bd.get(h.id) || {};
+      const id = String(h.id), sourceVideo = /^(?:vk|rutube):/.test(id);
       return { key: 'luma:' + h.id, ts: h.ts || 0, name: h.name, sub: sub(h) || h.year || '', cls: o.cls || 'poster', img: o.land && b.backdrop ? b.backdrop : h.poster || '', bd: b.backdrop || '', poster: h.poster || '',
         pct: h.pct || 0, season: h.season, episode: h.episode, year: h.year, rating: h.rating, overview: b.overview || h.overview || '', genres: b.genres || h.genres || [], tag: o.tag,
-        act: () => N && N.openLuma(+h.id, !!o.play), more: () => N && N.openLuma(+h.id, false), rm: o.rm };
+        act: () => N && N.openLuma(id, sourceVideo || o.play === true), play: () => N && N.openLuma(id, true), more: sourceVideo ? null : () => N && N.openLuma(id, false), rm: o.rm };
     };
     put({ id: 'cont', title: 'Продолжить просмотр', src: 'Luma', items: (feed.cont || []).filter((h) => !((cfg.dismiss['luma:' + h.id] || 0) >= (h.ts || 0) && cfg.dismiss['luma:' + h.id])).map((h) => card(h, { play: true, rm: true })) });
     const chan = (c) => ({ key: 'tv:' + c.id, name: c.name, sub: c.group || '', cls: 'chan', img: c.logo || '', act: () => N && N.openLumaTv(c.id), more: null });
@@ -136,46 +137,66 @@ function paintHero() {
   setText($('.hdesc', box), h.overview || '');
   const pr = $('.hprog', box), has = h.pct > 0; pr.style.display = has ? '' : 'none'; $('i', pr).style.width = Math.max(2, h.pct) + '%';
   setText($('[data-a="hero:play"] span', box), has || (h.resume && h.season) ? 'Продолжить' : 'Смотреть');
-  $('[data-a="hero:more"]', box).style.display = h.more ? '' : 'none';
+  $('[data-a="hero:more"]', box).hidden = !h.more;
   $('.hdots', box).innerHTML = HERO.items.length > 1 ? HERO.items.map((_, k) => `<i class="${k === HERO.i ? 'on' : ''}"></i>`).join('') : '';
-  const hin = $('.hin', box); hin.classList.remove('sw'); void hin.offsetWidth; hin.classList.add('sw');
+  const row = rows.findIndex((r) => r.id === 'hero');
+  if (row >= 0) {
+    rows[row].items = $$('.f:not([hidden])', box);
+    if (mode === 'home' && R === row && C >= rows[row].items.length) focus(R, 0);
+  }
 }
-function slideHero(d) { HERO.i = (HERO.i + d + HERO.items.length) % HERO.items.length; paintHero(); kickHero(); }
+function slideHero(d) { if (HERO.items.length < 2) return; HERO.i = (HERO.i + d + HERO.items.length) % HERO.items.length; paintHero(); kickHero(); }
 function kickHero() {
   clearInterval(HERO.timer);
-  if (HERO.items.length > 1) HERO.timer = setInterval(() => { if (mode === 'home' && pageY === 0 && !document.hidden) slideHero(1); }, 10000);
+  if (HERO.items.length > 1) HERO.timer = setInterval(() => {
+    if (mode === 'home' && pageY === 0 && rows[R]?.id !== 'hero' && !press && !appMove && !document.hidden) slideHero(1);
+  }, 10000);
 }
 
 /* ---------- главный экран ---------- */
-let pageY = 0, ACTS = [];
-const ph = (t) => `<div class="ph">${esc(t)}</div>`;
-function card(cls, item, inner, lab) { const i = ACTS.push(item) - 1; return `<div class="c f ${cls}" data-i="${i}"><div class="cw">${inner}</div>${lab ? `<div class="lab">${lab}</div>` : ''}</div>`; }
+let pageY = 0, ACTS = [], appMove = null;
+const ph = (t) => `<span class="ph">${esc(t)}</span>`;
+function card(cls, item, inner, lab) {
+  const i = ACTS.push(item) - 1;
+  return `<button type="button" class="c f ${cls}" tabindex="-1" data-i="${i}" data-focus-key="${esc(item.key)}" aria-label="${esc(item.name)}"><span class="cw" aria-hidden="true">${inner}</span>${lab ? `<span class="lab" aria-hidden="true">${lab}</span>` : ''}</button>`;
+}
 const cimg = (src, alt) => ph(alt) + (src ? `<img src="${esc(src)}" alt="" decoding="async" onload="this.previousElementSibling.style.display='none'" onerror="this.remove()">` : '');
 const ALL_ICON = '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg>';
-const appCard = (a) => card('app', { go: () => N && N.launch(a.p), menu: () => appMenu(a) }, cimg(`icon/${a.p}.png`, [...a.l][0] || '?'), esc(a.l));
+const appCard = (a) => card('app', { key: 'app:' + a.p, name: a.l, go: () => N && N.launch(a.p), menu: () => appMenu(a) }, cimg(`icon/${a.p}.png`, [...a.l][0] || '?'), esc(a.l));
 const pinned = () => appList().filter((a) => cfg.apps.pin && cfg.apps.pin[a.p]);
-function appList() {
-  const idx = new Map(cfg.apps.order.map((p, i) => [p, i]));
+function appList(order = appMove?.order || cfg.apps.order || []) {
+  const idx = new Map(order.map((p, i) => [p, i]));
   const key = (a) => (idx.has(a.p) ? idx.get(a.p) : 1e5 + (a.p === 'ws.luma.tv' ? 0 : 1e4) + (a.tv ? 0 : 1e3));
   return [...apps].sort((a, b) => key(a) - key(b) || a.l.localeCompare(b.l, 'ru'));
 }
 function sectionHtml(s) {
-  const b = REG[s.id]; let items = '';
-  if (b.apps) items = pinned().map((a) => appCard(a)).join('') + card('app allc', { go: () => openAll() }, `<div class="allbox">${ALL_ICON}</div>`, 'Все приложения');
-  else items = b.items.slice(0, 30).map((it) => {
-    const item = { go: it.act, menu: it.rm ? () => itemMenu(it) : null };
-    const lt = it.cls === 'land' ? `<div class="lt">${esc(it.name)}</div>` : '';
-    const bar = it.pct > 0 ? `<div class="pb"><i style="width:${Math.max(3, it.pct)}%"></i></div>` : '';
+  const b = REG[s.id];
+  if (b.apps) return appDockHtml('apps');
+  const items = b.items.slice(0, 30).map((it) => {
+    const item = { key: it.key, name: [it.name, it.sub].filter(Boolean).join(', '), go: it.act, menu: it.rm ? () => itemMenu(it) : null };
+    const lt = it.cls === 'land' ? `<span class="lt">${esc(it.name)}</span>` : '';
+    const bar = it.pct > 0 ? `<span class="pb"><i style="width:${Math.max(3, it.pct)}%"></i></span>` : '';
     return card(it.cls, item, cimg(it.img, it.name) + lt + bar, it.cls === 'land' ? esc(it.sub) : `${esc(it.name)}<small>${esc(it.sub)}</small>`);
   }).join('');
   return `<section class="sec" data-id="${esc(s.id)}"><h2 class="rl">${esc(b.title)}</h2><div class="track">${items}</div></section>`;
+}
+function appDockHtml(id) {
+  const tiles = pinned().map(appCard).join('');
+  return `<section class="sec app-dock${id === 'dock' ? ' sdock' : ''}" data-id="${id}" aria-labelledby="appFavoritesTitle"><div class="app-row-head"><h2 class="rl app-row-title" id="appFavoritesTitle">Избранные</h2><button type="button" class="btn f app-row-action" data-a="all-apps" tabindex="-1">${ALL_ICON}<span>Все приложения</span></button></div>${tiles ? `<div class="track">${tiles}</div>` : '<p class="app-row-empty">Закрепите приложения долгим нажатием OK.</p>'}</section>`;
+}
+function sectionRows(sec) {
+  if (sec.classList.contains('app-dock')) return [
+    { id: 'apps:all', el: sec, items: $$('.app-row-action', sec), scroll: false },
+    { id: sec.dataset.id, el: sec, items: $$('.track .f', sec), sx: 0 }
+  ];
+  return [{ id: sec.dataset.id, el: sec, items: $$('.f', sec), sx: 0 }];
 }
 const PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
 const isSimple = () => cfg.view === 'simple';
 const GEAR = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>';
 const HERO_HTML = `<section id="hero" class="HASOFF"><div class="hbgs"></div><div class="hshade"></div><div class="hin">
     <div class="htag"></div><h1 class="htitle"></h1><div class="hmeta"></div><p class="hdesc"></p><div class="hprog"><i></i></div>
-    <div class="hbtns"><button class="btn primary f" data-a="hero:play">${'<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>'}<span>Смотреть</span></button><button class="btn f" data-a="hero:more"><span>Подробнее</span></button></div></div><div class="hdots"></div><div class="hup"></div></section>`;
+    <div class="hbtns"><button class="btn primary f" data-a="hero:play">${PLAY}<span>Смотреть</span></button><button class="btn f" data-a="hero:more"><span>Подробнее</span></button></div></div><div class="hdots"></div></section>`;
 /** Простой вид (как на Apple TV): сверху баннер «В тренде на этой неделе» из Luma, ниже избранные приложения, ещё ниже все остальные. Без рядов и рекомендаций, только лёгкие плитки. */
 function buildHomeSimple() {
   ACTS = [];
@@ -184,15 +205,16 @@ function buildHomeSimple() {
   HERO.items = tm && cfg.hero !== false && lumaFeed() ? tm.items.slice(0, 6).map((it) => ({ ...it, tag: 'В тренде на этой неделе', star: true })) : [];
   if (HERO.i >= HERO.items.length) HERO.i = 0;
   const has = HERO.items.length > 0;
-  const all = appList(), pin = pinned(), dock = pin.length ? pin : all.slice(0, 6), inDock = new Set(dock.map((a) => a.p));
+  const all = appList(), inDock = new Set(pinned().map((a) => a.p));
   const tiles = all.filter((a) => !inDock.has(a.p)).map((a) => appCard(a));
-  tiles.push(card('app allc', { go: () => openSet('home') }, `<div class="allbox">${GEAR}</div>`, 'Настройки'));
-  let h = HERO_HTML.replace('HASOFF', has ? '' : 'off') + `<section class="sec sdock" data-id="dock"><div class="track">${dock.map((a) => appCard(a)).join('')}</div></section>`;
+  const restTitle = tiles.length ? '<h2 class="rl app-rest-title">Приложения</h2>' : '';
+  tiles.push(card('app allc', { key: 'settings-tile', name: 'Настройки', go: () => openSet('home') }, `<span class="allbox">${GEAR}</span>`, 'Настройки'));
+  let h = HERO_HTML.replace('HASOFF', has ? '' : 'off') + appDockHtml('dock') + restTitle;
   for (let i = 0; i < tiles.length; i += 6) h += `<div class="sgrid" data-id="g${i / 6}">${tiles.slice(i, i + 6).join('')}</div>`;
   $('#page').innerHTML = h;
   rows = [{ id: 'top', items: $$('#top .f') }];
   if (has) rows.push({ id: 'hero', items: $$('#hero .f') });
-  rows.push({ id: 'dock', el: $('.sdock'), items: $$('.sdock .f'), sx: 0, c: 0 });
+  rows.push(...sectionRows($('.sdock')));
   for (const g of $$('#page .sgrid')) rows.push({ id: g.dataset.id, el: g, items: $$('.f', g), c: 0 });
   if (has) { paintHero(); kickHero(); } else clearInterval(HERO.timer);
   for (const it of HERO.items) if (it.bd) new Image().src = it.bd;
@@ -210,12 +232,17 @@ function buildHome() {
   $('#page').innerHTML = h;
   rows = [{ id: 'top', items: $$('#top .f') }];
   if (has) rows.push({ id: 'hero', items: $$('#hero .f') });
-  for (const sec of $$('#page .sec')) rows.push({ id: sec.dataset.id, el: sec, items: $$('.f', sec), sx: 0, c: 0 });
+  for (const sec of $$('#page .sec')) rows.push(...sectionRows(sec));
   if (has) { paintHero(); kickHero(); } else clearInterval(HERO.timer);
   for (const h of HERO.items) if (h.bd) new Image().src = h.bd;   // заранее: на диск, чтобы смена баннера и следующий запуск были мгновенными
 }
 /** Поверх главной открываются настройки и «Все приложения»: сама главная на это время не рисуется (экономит память плиток WebView). */
-function overlay(on) { $('#page').style.visibility = on ? 'hidden' : ''; $('#top').style.visibility = on ? 'hidden' : ''; document.body.classList.toggle('ov', on); }
+function overlay(on) {
+  for (const selector of ['#page', '#top']) {
+    const el = $(selector); el.style.visibility = on ? 'hidden' : ''; el.inert = on;
+  }
+  document.body.classList.toggle('ov', on);
+}
 
 /* ---------- лёгкий режим: на слабых ТВ отключает движущийся фон и укорачивает переходы ---------- */
 const liteOn = () => cfg.perf === 'on' || (cfg.perf !== 'off' && lsGet('lc.lite') === '1');
@@ -238,12 +265,39 @@ setTimeout(() => { applyLite(); }, 0);
 setTimeout(() => probeFps(0), 12000);
 
 /* ---------- фокус и навигация пультом ---------- */
-let mode = 'home', rows = [], R = 0, C = 0;
+let mode = 'home', rows = [], R = 0, C = 0, focusedElement = null;
+const selectedElement = () => rows[R]?.items[C];
+const elementKey = (el) => el?.dataset.focusKey || el?.dataset.a;
+function focusPosition() {
+  return { row: rows[R]?.id, key: elementKey(selectedElement()), r: R, c: C };
+}
+function restoreFocus(position) {
+  if (!position) return false;
+  const row = rows.findIndex((item) => item.id === position.row);
+  if (position.key) {
+    const within = rows[row]?.items.findIndex((el) => elementKey(el) === position.key) ?? -1;
+    if (within >= 0) { focus(row, within); return true; }
+    const elsewhere = rows.findIndex((item) => item.items.some((el) => elementKey(el) === position.key));
+    if (elsewhere >= 0) { focus(elsewhere, rows[elsewhere].items.findIndex((el) => elementKey(el) === position.key)); return true; }
+  }
+  if (rows[row]?.items.length) { focus(row, position.c); return true; }
+  if (position.row === 'dock' || position.row === 'apps') {
+    const action = rows.findIndex((item) => item.id === 'apps:all');
+    if (action >= 0) { focus(action, 0); return true; }
+  }
+  return false;
+}
 function focus(r, c) {
-  $('.f.on')?.classList.remove('on');
+  if (!rows.length) return;
   R = clamp(r, 0, rows.length - 1); C = clamp(c, 0, Math.max(0, rows[R].items.length - 1));
-  const el = rows[R].items[C]; if (!el) return;
-  el.classList.add('on'); rows[R].c = C;
+  const el = selectedElement();
+  if (focusedElement !== el) {
+    if (focusedElement) { focusedElement.classList.remove('on'); focusedElement.tabIndex = -1; }
+    focusedElement = el || null;
+  }
+  if (!el) return;
+  el.classList.add('on'); el.tabIndex = 0; rows[R].c = C;
+  if (document.activeElement !== el) el.focus({ preventScroll: true });
   if (mode === 'home') { scrollPage(); scrollRow(rows[R]); } else if (mode === 'set') setFocused(rows[R].items[C]); else if (mode === 'all') scrollList('#all .ag', 232, 2);
 }
 function scrollPage() {
@@ -251,7 +305,6 @@ function scrollPage() {
   let y = 0;
   if (isSimple()) {   // баннер и избранные всегда на экране, прокручиваются только строки «Все приложения»
     if (/^g\d/.test(row.id || '')) y = clamp(row.el.offsetTop - 130, 0, Math.max(0, page.offsetHeight - 1080));
-    document.body.classList.toggle('heroOn', row.id === 'hero');   // фокус на баннере: панель приложений уходит вниз, показываются описание и кнопки
     pageY = y; page.style.transform = `translate3d(0,${-y}px,0)`; $('#top').style.opacity = y > 0 ? 0 : 1;
     return;
   }
@@ -260,7 +313,7 @@ function scrollPage() {
   $('#top').style.opacity = y > 0 ? 0 : 1;
 }
 function scrollRow(row) {
-  const tr = row.el && $('.track', row.el); if (!tr) return;
+  const tr = row.scroll !== false && row.el && $('.track', row.el); if (!tr) return;
   const el = row.items[C], l = el.offsetLeft, w = el.offsetWidth;
   const lo = isSimple() ? 36 : 96, hi = isSimple() ? 1692 : 1824;
   if (l - row.sx < lo) row.sx = Math.max(0, l - lo); else if (l + w - row.sx > hi) row.sx = l + w - hi;
@@ -274,7 +327,9 @@ function nearestCol(row, el) {
   return best;
 }
 function move(dr, dc) {
+  if (appMove) { if (dc && moveApp(appMove.app, dc)) refreshAppLayout(); return; }
   if (mode === 'set') return setMove(dr, dc);   // настройки: см. settings.js
+  if (!rows[R]?.items.length) return;
   if (dc) {
     const c = C + dc;
     if (c < 0 || c >= rows[R].items.length) { if (mode === 'home' && rows[R].id === 'hero' && HERO.items.length > 1) slideHero(dc); return; }
@@ -283,69 +338,96 @@ function move(dr, dc) {
     let r = R + dr; while (r >= 0 && r < rows.length && !rows[r].items.length) r += dr;
     if (r < 0 || r >= rows.length) return;
     let c = mode === 'home' ? rows[r].c || 0 : C;
-    // простой вид: между панелью избранных и сеткой приложений идём строго вверх/вниз, к плитке, центр которой ближе всего по горизонтали (а не к «запомненной» в той строке)
-    if (mode === 'home' && isSimple() && /^(dock|g\d+)$/.test(rows[r].id) && /^(dock|g\d+)$/.test(rows[R].id) && rows[R].items[C]) c = nearestCol(rows[r], rows[R].items[C]);
+    const content = (row) => !['top', 'hero', 'apps:all'].includes(row.id);
+    if ((mode === 'home' || mode === 'all') && content(rows[R]) && content(rows[r])) c = nearestCol(rows[r], selectedElement());
     focus(r, c);
   }
 }
-function currentItem() { const el = rows[R] && rows[R].items[C]; return el && el.dataset.i !== undefined ? ACTS[+el.dataset.i] : null; }
-function activate() {
-  const el = rows[R].items[C]; if (!el) return;
-  if (el._f) { el._f(); return; }
-  const it = currentItem();
-  if (it) { it.go(); return; }
+function selection(el) {
+  if (!el) return {};
+  if (el._f) return { go: el._f };
+  const it = el.dataset.i !== undefined ? ACTS[+el.dataset.i] : null;
+  if (it) return it;
   const a = el.dataset.a || '';
-  if (a === 'settings') openSet('main');
-  else if (a.startsWith('hero:')) { const h = HERO.items[HERO.i]; if (h) (a === 'hero:play' ? h.act : h.more)?.(); }
+  if (a === 'settings') return { go: () => openSet('home') };
+  if (a === 'all-apps') return { go: openAll };
+  if (a.startsWith('hero:')) {
+    const h = HERO.items[HERO.i];
+    return { go: a === 'hero:play' ? h?.play || h?.act : h?.more };
+  }
+  return {};
 }
-let pressT = 0, longFired = false, swallowUp = false;
+let press = null;
+function clearPress() { if (press) clearTimeout(press.timer); press = null; }
 document.addEventListener('keydown', (e) => {
   const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
-  if (d) move(d[0], d[1]);
+  if (d) { clearPress(); move(d[0], d[1]); }
   else if (e.key === 'Enter' || e.key === ' ') {   // OK срабатывает при отпускании, долгое нажатие открывает меню
-    if (!e.repeat && !pressT) { longFired = false; pressT = setTimeout(() => { longFired = true; const it = currentItem(); if (it && it.menu) it.menu(); }, 600); }
+    if (!e.repeat && !press) {
+      const el = selectedElement();
+      const { go, menu } = appMove ? { go: () => finishAppMove(true) } : selection(el);
+      const input = press = { el, go, consumed: false };
+      if (menu) input.timer = setTimeout(() => { if (press !== input || selectedElement() !== el) return; input.consumed = true; menu(); }, 600);
+    }
   } else if (e.key === 'Escape' || e.key === 'Backspace') window.lumaBack();
   else return;
   e.preventDefault();
 });
 document.addEventListener('keyup', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
-  if (!pressT) { e.preventDefault(); return; }   // отпускание OK без нажатия здесь: кнопку нажали в другом приложении (например «Да, выйти» в Luma), иначе лаунчер сам откроет выбранное
-  clearTimeout(pressT); pressT = 0;
-  if (swallowUp) { swallowUp = false; e.preventDefault(); return; }
-  if (!longFired) activate();
-  longFired = false; e.preventDefault();
+  const input = press;
+  clearPress();
+  if (input && !input.consumed && selectedElement() === input.el) input.go?.();
+  e.preventDefault();
 });
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('.f');
+  const row = el && rows.findIndex((item) => item.items.includes(el));
+  if (row == null || row < 0) return;
+  if (appMove) { if (el === selectedElement()) finishAppMove(true); return; }
+  focus(row, rows[row].items.indexOf(el));
+  selection(el).go?.();
+});
+addEventListener('blur', clearPress);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearPress(); });
 
 function focusStart() {
-  if (isSimple()) { const d = rows.findIndex((r) => r.id === 'dock'); focus(d >= 0 ? d : Math.min(1, rows.length - 1), 0); return; }
-  const hero = rows.findIndex((r) => r.id === 'hero'); focus(hero >= 0 ? hero : Math.min(1, rows.length - 1), 0); }
+  const priorities = isSimple() ? ['dock', 'apps:all'] : ['hero', 'apps', 'apps:all'];
+  const preferred = priorities.map((id) => rows.findIndex((row) => row.id === id && row.items.length)).find((i) => i >= 0);
+  focus(preferred ?? Math.max(0, rows.findIndex((row) => row.id !== 'top' && row.items.length)), 0);
+}
 function rebuild(keep) {
-  const was = keep && rows[R] ? { id: rows[R].id, c: C } : null;
+  const was = keep ? focusPosition() : null;
   buildHome();
-  const r = was ? rows.findIndex((x) => x.id === was.id) : -1;
-  if (r >= 0) focus(r, was.c); else focusStart();
+  if (!restoreFocus(was)) focusStart();
 }
 
 /* ---------- меню по долгому OK ---------- */
 let saved = null;
+function menuBackground(inert) {
+  const targets = { home: ['#page', '#top'], all: ['#all'], set: ['#set'] }[saved?.mode] || [];
+  for (const target of targets) $(target).inert = inert;
+}
 function openMenu(title, opts) {
   saved = { mode, rows, R, C };
+  menuBackground(true);
   const box = $('#menu'); box.classList.remove('hidden');
-  box.innerHTML = `<div class="mb"><h3>${esc(title)}</h3>${opts.map((o, i) => `<button class="btn f${i ? '' : ' primary'}">${esc(o.t)}</button>`).join('')}</div>`;
+  box.innerHTML = `<div class="mb" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${opts.map((o, i) => `<button type="button" class="btn f${i ? '' : ' primary'}" tabindex="-1">${esc(o.t)}</button>`).join('')}</div>`;
   const items = $$('.f', box); items.forEach((b, i) => { b._f = () => { closeMenu(); try { opts[i].f && opts[i].f(); } catch {} }; });
   rows = items.map((b, i) => ({ id: 'm' + i, items: [b] })); mode = 'menu'; focus(0, 0);
 }
 function closeMenu() {
   $('#menu').classList.add('hidden');
   if (!saved) return;
+  menuBackground(false);
   mode = saved.mode; rows = saved.rows; focus(saved.R, saved.C); saved = null;
 }
 /** Код входа Google (device flow): большой текст + кнопка отмены, тот же каркас, что у openMenu. */
 function openCodeBox(title, body, cancelLabel, onCancel) {
   if (!saved) saved = { mode, rows, R, C };
+  menuBackground(true);
   const box = $('#menu'); box.classList.remove('hidden');
-  box.innerHTML = `<div class="mb"><h3>${esc(title)}</h3>${body}<button class="btn f primary">${esc(cancelLabel)}</button></div>`;
+  box.innerHTML = `<div class="mb" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${body}<button type="button" class="btn f primary" tabindex="-1">${esc(cancelLabel)}</button></div>`;
   const items = $$('.f', box); items.forEach((b) => { b._f = () => { closeMenu(); try { onCancel && onCancel(); } catch {} }; });
   rows = items.map((b, i) => ({ id: 'm' + i, items: [b] })); mode = 'menu'; focus(0, 0);
 }
@@ -354,24 +436,47 @@ function itemMenu(it) {
 }
 function appMenu(a) {
   const on = cfg.apps.pin && cfg.apps.pin[a.p];
-  openMenu(a.l, [{ t: on ? 'Убрать из избранных' : 'Добавить в избранные', f: () => { cfg.apps.pin = cfg.apps.pin || {}; if (on) delete cfg.apps.pin[a.p]; else cfg.apps.pin[a.p] = 1; saveCfg(); if (mode === 'all') renderAll(R, C); else rebuild(true); } }, { t: 'Отмена' }]);
+  const options = [];
+  if (on && pinned().length > 1) options.push({ t: 'Переместить', f: () => beginAppMove(a) });
+  options.push({ t: on ? 'Убрать из избранных' : 'Добавить в избранные', f: () => { pinApp(a, !on); refreshAppLayout(); } }, { t: 'Отмена' });
+  openMenu(a.l, options);
+}
+function refreshAppLayout() {
+  if (mode === 'all') renderAll(focusPosition());
+  else if (mode === 'set') structural();
+  else rebuild(true);
+}
+function beginAppMove(a) {
+  appMove = { app: a, order: installedAppOrder() };
+  document.body.classList.add('app-moving');
+  $('#stage').insertAdjacentHTML('beforeend', `<p class="app-move-hint" role="status"><b>${esc(a.l)}</b><span>← → переместить · OK сохранить · Назад отменить</span></p>`);
+}
+function finishAppMove(commit) {
+  if (!appMove) return false;
+  if (commit) { cfg.apps.order = appMove.order; saveCfg(); }
+  appMove = null;
+  document.body.classList.remove('app-moving');
+  $('.app-move-hint')?.remove();
+  refreshAppLayout();
+  return true;
 }
 
 /* ---------- все приложения ---------- */
-function openAll() { mode = 'all'; overlay(true); $('#all').classList.remove('hidden'); renderAll(0, 0); }
+let allReturn = null;
+function openAll() { allReturn = focusPosition(); mode = 'all'; overlay(true); $('#all').classList.remove('hidden'); renderAll(); }
 function closeAll() {
   $('#all').classList.add('hidden'); overlay(false); mode = 'home'; buildHome();
-  const r = rows.findIndex((x) => x.id === 'apps');
-  if (r >= 0) focus(r, rows[r].items.length - 1); else focusStart();
+  if (!restoreFocus(allReturn)) focusStart();
+  allReturn = null;
 }
-function renderAll(r, c) {
+function renderAll(position = null) {
   ACTS = [];
   const list = appList(), box = $('#all');
-  let h = '<h2>Все приложения</h2><div class="hint">Долгое нажатие OK: добавить в избранные или убрать</div><div class="abox"><div class="ag">';
+  let h = '<h2>Все приложения</h2><div class="hint">Долгое нажатие OK открывает действия с приложением</div><div class="abox"><div class="ag">';
   for (let i = 0; i < list.length; i += 6) h += `<div class="agrow">${list.slice(i, i + 6).map((a) => appCard(a)).join('')}</div>`;
-  box.innerHTML = h + '</div></div>';
+  box.innerHTML = list.length ? h + '</div></div>' : '<h2>Все приложения</h2><p class="hint">Нет приложений для запуска</p>';
   rows = $$('.agrow', box).map((el, i) => ({ id: 'a' + i, items: $$('.f', el) }));
-  focus(r, c);
+  if (!restoreFocus(position)) focus(0, 0);
 }
 
 /* ---------- погода: город по IP, прогноз met.no (Open-Meteo в этой сети заблокирован) ---------- */
@@ -403,39 +508,81 @@ function paintNet() {
 /* ---------- обновления: релизы на GitHub (лаунчер и Luma TV), установка APK через установщик Android ---------- */
 const UPD_REPOS = { launcher: 'dmitrykirsh/luma-launcher', luma: 'dmitrykirsh/luma-tv' };
 const UPD_NAMES = { launcher: 'Luma Launcher', luma: 'Luma TV' };
+const UPD_APK_PREFIX = { launcher: 'Luma-Launcher', luma: 'Luma-TV' };
 const upd = { launcher: { state: 'idle' }, luma: { state: 'idle' } };
 const semParts = (v) => String(v || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
 const semNewer = (a, b) => { const x = semParts(a), y = semParts(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 const curVer = (id) => { try { return N ? (id === 'launcher' ? N.version() : N.pkgVersion('ws.luma.tv')) : ''; } catch { return ''; } };
 let gi = 0;
-const getText = (url) => new Promise((res) => { const cb = 'gt' + ++gi; const t = setTimeout(() => { delete window[cb]; res(''); }, 25000); window[cb] = (x) => { clearTimeout(t); delete window[cb]; res(x); }; N.fetch(url, cb); });
+const getText = (url) => new Promise(resolve => {
+  const cb = 'gt' + ++gi;
+  const finish = value => { clearTimeout(timer); delete window[cb]; resolve(value); };
+  const timer = setTimeout(() => finish(''), 25000);
+  window[cb] = finish;
+  try { N.fetch(url, cb); } catch { finish(''); }
+});
 const updBusy = (u) => ['checking', 'downloading', 'installing'].includes(u.state);
-const updRefresh = () => { if (mode === 'set') bindSet(); };
+const updRefresh = () => { if (mode === 'set' && $('#bdin')) bindSet(); };
+function updApk(id, tag, candidates) {
+  if (!/^v?\d+\.\d+\.\d+$/.test(tag)) return '';
+  const path = '/' + UPD_REPOS[id] + '/releases/download/' + tag + '/';
+  const expected = path + UPD_APK_PREFIX[id] + '-' + tag.replace(/^v/i, '') + '.apk';
+  const files = [];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    try {
+      const url = new URL(candidate, 'https://github.com');
+      if (url.origin === 'https://github.com' && url.pathname.startsWith(path) && /\.apk$/i.test(url.pathname)) files.push(url);
+    } catch {}
+  }
+  return (files.find(url => url.pathname === expected) || (files.length === 1 ? files[0] : null))?.href || '';
+}
 /** Последний релиз: сначала API GitHub, а если он недоступен или упёрся в лимит, страницы github.com (они часто открываются там, где API нет). */
-async function latestRelease(repo) {
+async function latestRelease(id) {
+  const repo = UPD_REPOS[id];
   for (let i = 0; i < 2; i++) {
     const t = await getText(`https://api.github.com/repos/${repo}/releases/latest`);
-    try { const j = JSON.parse(t), apk = (j.assets || []).find((a) => /\.apk$/i.test(a.name)); if (j.tag_name) return { tag: j.tag_name, url: apk ? apk.browser_download_url : '' }; } catch {}
+    try {
+      const j = JSON.parse(t);
+      if (j.tag_name) return { tag:j.tag_name, url:updApk(id, j.tag_name, (j.assets || []).map(a => a.browser_download_url)) };
+    } catch {}
     if (i === 0) await new Promise((r) => setTimeout(r, 2500));
   }
   const page = await getText(`https://github.com/${repo}/releases/latest`), tag = (page.match(/expanded_assets\/([^"'?]+)/) || [])[1];
-  if (!tag) return null;
-  const list = await getText(`https://github.com/${repo}/releases/expanded_assets/${tag}`), href = (list.match(/href="([^"]+\.apk)"/i) || [])[1];
-  return { tag, url: href ? 'https://github.com' + href : '' };
+  if (!/^v?\d+\.\d+\.\d+$/.test(tag)) return null;
+  const list = await getText(`https://github.com/${repo}/releases/expanded_assets/${tag}`);
+  return { tag, url:updApk(id, tag, Array.from(list.matchAll(/href="([^"]+\.apk)"/gi), match => match[1])) };
 }
 async function updCheck(id) {
-  const u = upd[id]; if (!N || updBusy(u) || !curVer(id)) return;
-  u.state = 'checking'; updRefresh();
-  const r = await latestRelease(UPD_REPOS[id]);
+  const u = upd[id]; if (!N || !u || updBusy(u) || !curVer(id)) return;
+  Object.assign(u, { state:'checking', err:'', url:'' });
+  updRefresh();
+  const r = await latestRelease(id).catch(() => null);
   u.at = Date.now();
-  if (!r) { u.state = 'error'; u.err = 'нет связи с GitHub (из этой сети он может быть недоступен)'; u.url = ''; }
-  else if (r.url && semNewer(r.tag, curVer(id))) { u.state = 'available'; u.version = String(r.tag).replace(/^v/i, ''); u.url = r.url; }
-  else u.state = 'none';
+  if (!r) { u.state = 'error'; u.err = 'нет связи с GitHub'; }
+  else if (!semNewer(r.tag, curVer(id))) u.state = 'none';
+  else if (!r.url) { u.state = 'error'; u.err = 'в новом выпуске не найден APK для этого приложения'; }
+  else Object.assign(u, { state:'available', version:String(r.tag).replace(/^v/i, ''), url:r.url });
   updRefresh();
 }
 function updInstall(id) {
-  const u = upd[id]; if (!u.url || !['available', 'needperm', 'error'].includes(u.state)) return;
-  u.state = 'downloading'; u.pct = 0; updRefresh(); N.installUpdate(u.url, id);
+  const u = upd[id]; if (!N || !u?.url || !['available', 'needperm', 'error'].includes(u.state)) return;
+  Object.assign(u, { state:'downloading', pct:0, err:'' });
+  updRefresh();
+  try { N.installUpdate(u.url, id); } catch {
+    Object.assign(u, { state:'error', err:'не удалось запустить обновление' });
+    updRefresh();
+  }
+}
+function updResume() {
+  let changed = false;
+  for (const [id, u] of Object.entries(upd)) {
+    if (u.state !== 'installing') continue;
+    if (semNewer(u.version, curVer(id))) u.state = 'available';
+    else Object.assign(u, { state:'none', at:Date.now(), url:'' });
+    changed = true;
+  }
+  if (changed) updRefresh();
 }
 window.updState = (t) => { try { const s = JSON.parse(t), u = upd[s.id]; if (!u) return; u.state = s.state; if (s.pct != null) u.pct = s.pct; if (s.msg) u.err = s.msg; updRefresh(); } catch {} };
 function updText(id) {
@@ -455,16 +602,19 @@ setTimeout(() => { if (!N) return; const run = () => { updCheck('launcher'); set
 
 /* ---------- вызовы из оболочки ---------- */
 window.lumaBack = () => {
+  clearPress();
+  if (finishAppMove(false)) return true;
   if (mode === 'menu') closeMenu();
   else if (mode === 'set') setBack();
   else if (mode === 'all') closeAll();
   else if (R > 1 || pageY > 0) focusStart();
   return true;
 };
-window.lumaHome = () => { if (mode === 'menu') closeMenu(); if (mode === 'set') closeSet(); if (mode === 'all') closeAll(); readData(); snap = JSON.stringify([feed, apps, tv]); rebuild(false); loadWeather(); paintNet(); };
+window.lumaHome = () => { clearPress(); finishAppMove(false); if (mode === 'menu') closeMenu(); if (mode === 'set') closeSet(); if (mode === 'all') closeAll(); readData(); snap = JSON.stringify([feed, apps, tv]); rebuild(false); loadWeather(); paintNet(); };
 /** Окно получило ввод (после возврата из другого приложения): заново ставим подсветку на текущий элемент. */
 window.lumaFocus = () => { try { if (mode === 'home' || mode === 'set') focus(R, C); } catch {} };
 window.lumaResume = () => {
+  if (typeof updResume === 'function') updResume();
   paintNet();
   if (mode === 'set') { try { bindSet(); } catch {} return; }
   if (mode !== 'home') return;

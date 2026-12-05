@@ -27,7 +27,8 @@ IC.apps = IC.grid;
 const ic = (k) => (!k ? '' : k.startsWith('app:') ? `<img src="icon/${esc(k.slice(4))}.png" alt="" onerror="this.style.visibility='hidden'">` : SVG(IC[k] || ''));
 const GICON = { 'Лаунчер': 'apps', Luma: 'film', 'Google TV': 'tv' };
 
-let setPage = 'home', zone = 'side', sideRows = [], bodyRows = [], models = [], expand = {}, bodyT = 0;
+let setPage = 'home', zone = 'side', sideRows = [], bodyRows = [], models = [], expand = {}, bodyT = 0, setReturn = null;
+const settingsPositions = new Map();
 const SECTIONS = [['home', 'grid', 'Главный экран'], ['banner', 'img', 'Верхний баннер'], ['apps', 'apps', 'Приложения'], ['net', 'cloud', 'Погода и сеть'], ['data', 'data', 'Данные и обновления'], ['about', 'info', 'О лаунчере']];
 const cntOf = (b) => (b.apps ? '' : ` · ${b.items.length}`);
 
@@ -71,7 +72,7 @@ function modelsFor(id) {
   const m = modelsForRaw(id);
   if (id === 'home') return [viewModel(), ...(isSimple() ? [{ t: 'note', text: 'В простом виде порядок экрана задан: баннер «В тренде на этой неделе» из Luma, избранные приложения и все остальные. Ряды и источники доступны в расширенном виде.' }, ...lockAll(m.filter((x) => x.t !== 'map'))] : m)];
   if (!isSimple()) return m;
-  if (id === 'banner') return [{ t: 'note', text: 'В простом виде баннер всегда показывает фильмы «В тренде на этой неделе» из Luma. Свои источники баннера доступны в расширенном виде.' }, ...lockAll(m)];
+  if (id === 'banner') return [m[0], { t: 'note', text: 'Источники баннера настраиваются в расширенном виде.' }];
   if (id === 'data') return m.map((x) => (x.key === 'chan' ? { ...x, locked: true } : x));
   return m;
 }
@@ -84,7 +85,7 @@ function modelsForRaw(id) {
   if (id === 'apps') {
     const all = appList(), pin = all.filter((a) => cfg.apps.pin && cfg.apps.pin[a.p]), rest = all.filter((a) => !(cfg.apps.pin && cfg.apps.pin[a.p])), out = [];
     out.push({ t: 'head', text: `В ряду на главном экране · ${pin.length}` });
-    out.push({ t: 'note', text: 'OK открывает действия: убрать из ряда или сдвинуть влево и вправо.' });
+    out.push({ t: 'note', text: 'OK открывает действия: переместить приложение или убрать из ряда.' });
     for (let i = 0; i < pin.length; i += 5) out.push({ t: 'tiles', pinned: true, apps: pin.slice(i, i + 5), key: `p${i}` });
     if (rest.length) { out.push({ t: 'head', text: `Остальные · ${rest.length}` }); out.push({ t: 'note', text: 'OK добавляет в ряд. Все они остаются в «Все приложения».' }); for (let i = 0; i < rest.length; i += 5) out.push({ t: 'tiles', pinned: false, apps: rest.slice(i, i + 5), key: `r${i}` }); }
     return out;
@@ -99,8 +100,8 @@ function modelsForRaw(id) {
       ...(driveState().connected ? [
         { t: 'who', key: 'drwho', lab: driveState().name || 'Google-аккаунт', sub: driveState().email || '', photo: driveState().photo || '', val: 'Подключено', vc: 'ok' },
         { t: 'act', key: 'drsync', icon: 'refresh', lab: 'Синхронизировать сейчас', sub: () => DR.msg || 'Раскладка и приложения хранятся в вашем Google Диске и синхронизируются сами', f: () => driveSyncNow() },
-        { t: 'act', key: 'droff', icon: 'reset', lab: 'Отключить Google-аккаунт', sub: 'Синхронизация раскладки остановится', f: () => openMenu('Отключить Google-аккаунт?', [{ t: 'Отключить', f: () => { try { N.driveDisconnect(); } catch {} DR.msg = ''; structural(); } }, { t: 'Отмена' }]) },
-        { t: 'act', key: 'drwipe', icon: 'reset', lab: 'Удалить данные с Диска', sub: 'Файл раскладки будет удалён из вашего Google Диска, вход отключится', f: () => openMenu('Удалить файл с Google Диска и отключить?', [{ t: 'Удалить и отключить', f: () => { DR.msg = 'Удаляем файл с Диска…'; structural(); try { N.driveDeleteRemote(); } catch {} } }, { t: 'Отмена' }]) }
+        { t: 'act', key: 'droff', icon: 'reset', lab: 'Отключить Google-аккаунт', sub: 'Синхронизация раскладки остановится', f: () => openMenu('Отключить Google-аккаунт?', [{ t: 'Отключить', f: driveDisconnect }, { t: 'Отмена' }]) },
+        { t: 'act', key: 'drwipe', icon: 'reset', lab: 'Удалить данные с Диска', sub: 'Файл раскладки будет удалён из вашего Google Диска, вход отключится', f: () => openMenu('Удалить файл с Google Диска и отключить?', [{ t: 'Удалить и отключить', f: driveDeleteRemote }, { t: 'Отмена' }]) }
       ] : [
         { t: 'act', key: 'drconn', icon: 'cloud', lab: 'Войти через Google', sub: 'Раскладка и закреплённые приложения будут синхронизироваться через ваш Google Диск — код сканируется с телефона, не из этой сети', f: () => driveConnect() }
       ]),
@@ -154,13 +155,13 @@ function rowHtml(m, i) {
   if (m.t === 'note') return `<p class="sno">${esc(m.text)}</p>`;
   if (m.locked) return `<div class="sr2 lock r-${m.t}" data-m="${i}">${m.t === 'ord' ? `<span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>` : inner(m)}</div>`;
   if (m.t === 'map') return `<div class="smap" id="smap">${mapHtml()}<p>Так выглядит главный экран. Порядок и состав меняются ниже.</p></div>`;
-  if (m.t === 'tiles') return `<div class="tiles" data-m="${i}">${m.apps.map((a, k) => `<div class="tile f" data-k="${k}"><img src="icon/${esc(a.p)}.png" alt="" onerror="this.style.visibility='hidden'"><span>${esc(a.l)}</span></div>`).join('')}</div>`;
-  if (m.t === 'ord') return `<div class="sr2 ord f" data-m="${i}"><span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>${m.up ? `<button class="mbt f" data-b="up">${ic('up')}</button>` : ''}${m.down ? `<button class="mbt f" data-b="down">${ic('down')}</button>` : ''}</div>`;
+  if (m.t === 'tiles') return `<div class="tiles" data-m="${i}">${m.apps.map((a) => `<button type="button" class="tile f" tabindex="-1" data-focus-key="app:${esc(a.p)}"><img src="icon/${esc(a.p)}.png" alt="" onerror="this.style.visibility='hidden'"><span>${esc(a.l)}</span></button>`).join('')}</div>`;
+  if (m.t === 'ord') return `<div class="sr2 ord f" role="group" aria-label="${esc(m.lab)}" tabindex="-1" data-m="${i}" data-focus-key="setting:${esc(m.key)}"><span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>${m.up ? `<button type="button" class="mbt f" tabindex="-1" data-b="up" data-focus-key="setting:${esc(m.key)}:up" aria-label="Поднять ${esc(m.lab)}">${ic('up')}</button>` : ''}${m.down ? `<button type="button" class="mbt f" tabindex="-1" data-b="down" data-focus-key="setting:${esc(m.key)}:down" aria-label="Опустить ${esc(m.lab)}">${ic('down')}</button>` : ''}</div>`;
   if (m.locked) return `<div class="sr2 lock r-${m.t}" data-m="${i}">${m.t === 'ord' ? `<span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>` : inner(m)}</div>`;
-  return `<div class="sr2 f r-${m.t}" data-m="${i}">${inner(m)}</div>`;
+  return `<div class="sr2 f r-${m.t}" role="${m.t === 'info' || m.t === 'who' ? 'group' : 'button'}" tabindex="-1" data-m="${i}" data-focus-key="setting:${esc(m.key)}">${inner(m)}</div>`;
 }
 function renderBody(keep) {
-  const was = keep && zone === 'body' && rows[R] ? { key: rows[R].key, c: C, r: R, b: rows[R].items[C] && rows[R].items[C].dataset && rows[R].items[C].dataset.b } : null;
+  const was = keep && zone === 'body' ? focusPosition() : null;
   models = modelsFor(setPage);
   $('#bdin').innerHTML = models.map(rowHtml).join('');
   bodyRows = [];
@@ -172,7 +173,7 @@ function renderBody(keep) {
       $$('.mbt', el).forEach((b) => { b._f = () => { (b.dataset.b === 'up' ? m.up : m.down)(); structural(); }; items.push(b); });
     } else if (m.t === 'tiles') {
       items = $$('.tile', el);
-      items.forEach((t, k) => { const a = m.apps[k]; t._app = a; t._f = () => (m.pinned ? pinMenu(a) : (pinApp(a, true), structural())); });
+      items.forEach((t, k) => { const a = m.apps[k]; t._f = () => (m.pinned ? appMenu(a) : (pinApp(a, true), structural())); });
     } else if (m.t === 'sw') { el._f = () => { m.set(!m.get()); saveCfg(); buildReg(); m.after && m.after(); changed(); }; }
     else if (m.t === 'seg') {
       el._lr = (d) => { const i = m.opts.findIndex((o) => o.v === m.get()), n = clamp(i + d, 0, m.opts.length - 1); if (n === i) return d > 0; m.set(m.opts[n].v); saveCfg(); changed(); return true; };
@@ -182,13 +183,14 @@ function renderBody(keep) {
     } else if (m.t === 'act') el._f = () => { m.f(); setTimeout(changed, 50); };
     else if (m.t === 'grp') el._f = () => { m.toggle(); structural(); };
     else if (m.t === 'add') el._f = () => { m.add(); structural(); };
-    if (m.t === 'info') return;   // только показ
-    bodyRows.push({ id: 'b' + bodyRows.length, key: m.key, items });
+    if (m.t === 'info' || m.t === 'who') return;   // только показ
+    bodyRows.push({ id: m.key ? 'setting-row:' + m.key : 'b' + bodyRows.length, items });
   });
   markSide();
   if (zone === 'body') {
     rows = bodyRows;
-    if (was) { let r = bodyRows.findIndex((x) => x.key === was.key); if (r < 0) r = Math.min(was.r, bodyRows.length - 1); let c = was.b ? bodyRows[r].items.findIndex((x) => x.dataset && x.dataset.b === was.b) : -1; focus(r, c >= 0 ? c : was.c); } else if (bodyRows.length) focus(0, 0);
+    if (!bodyRows.length) toSide(false);
+    else if (!restoreFocus(was)) focus(was?.r || 0, was?.c || 0);
   }
   if (zone !== 'body') scrollBody(null);   // при смене раздела список в начало; внутри раздела прокрутку держит фокус, иначе список прыгает наверх
 }
@@ -201,27 +203,36 @@ function changed() {
 function structural() { buildReg(); $$('#set .sn').forEach((e) => setText($('small', e), sideSub(e._sec))); renderBody(true); }
 
 /* ---------- приложения: действия над плиткой ---------- */
+function installedAppOrder() {
+  return [...new Set([...(cfg.apps.order || []), ...appList(cfg.apps.order || []).map((app) => app.p)])];
+}
 function pinApp(a, on) {
   cfg.apps.pin = cfg.apps.pin || {};
-  if (cfg.apps.order.length < apps.length) cfg.apps.order = appList().map((x) => x.p);
-  if (on) { cfg.apps.pin[a.p] = 1; const o = cfg.apps.order, i = o.indexOf(a.p); o.splice(i, 1); const last = Math.max(-1, ...appList().filter((x) => cfg.apps.pin[x.p] && x.p !== a.p).map((x) => o.indexOf(x.p))); o.splice(last + 1, 0, a.p); }
-  else delete cfg.apps.pin[a.p];
+  if (Boolean(cfg.apps.pin[a.p]) === on) return;
+  if (on) {
+    const order = installedAppOrder().filter((pkg) => pkg !== a.p);
+    const last = order.reduce((index, pkg, i) => cfg.apps.pin[pkg] ? i : index, -1);
+    order.splice(last + 1, 0, a.p);
+    cfg.apps.order = order;
+    cfg.apps.pin[a.p] = 1;
+  } else delete cfg.apps.pin[a.p];
   saveCfg();
 }
 function moveApp(a, d) {
-  const p = appList().filter((x) => cfg.apps.pin && cfg.apps.pin[x.p]), i = p.findIndex((x) => x.p === a.p), j = i + d; if (j < 0 || j >= p.length) return;
-  cfg.apps.order = appList().map((x) => x.p); const o = cfg.apps.order, x = o.indexOf(p[i].p), y = o.indexOf(p[j].p); [o[x], o[y]] = [o[y], o[x]]; saveCfg();
-}
-function pinMenu(a) {
-  openMenu(a.l, [{ t: 'Сдвинуть влево', f: () => { moveApp(a, -1); structural(); } }, { t: 'Сдвинуть вправо', f: () => { moveApp(a, 1); structural(); } }, { t: 'Убрать из ряда', f: () => { pinApp(a, false); structural(); } }, { t: 'Отмена' }]);
+  if (!appMove) return false;
+  const p = pinned(), i = p.findIndex((x) => x.p === a.p), next = p[i + d];
+  if (i < 0 || !next) return false;
+  const order = appMove.order, x = order.indexOf(a.p), y = order.indexOf(next.p);
+  [order[x], order[y]] = [order[y], order[x]];
+  return true;
 }
 
 /* ---------- каркас и навигация ---------- */
 function buildSet() {
-  $('#set').innerHTML = `<aside class="sb"><h2>Настройки</h2><nav>${SECTIONS.map(([id, icon, title]) => `<div class="sn f" data-sec="${id}"><span class="si2">${ic(icon)}</span><span class="st2"><b>${esc(title)}</b><small>${esc(sideSub(id))}</small></span></div>`).join('')}</nav></aside>
+  $('#set').innerHTML = `<aside class="sb"><h2>Настройки</h2><nav>${SECTIONS.map(([id, icon, title]) => `<button type="button" class="sn f" tabindex="-1" data-sec="${id}"><span class="si2" aria-hidden="true">${ic(icon)}</span><span class="st2"><b>${esc(title)}</b><small>${esc(sideSub(id))}</small></span></button>`).join('')}</nav></aside>
     <div class="bd"><div class="bdin" id="bdin"></div></div>
     <footer class="hints"><span>▲▼ выбрать</span><span>◀▶ изменить</span><span>OK подтвердить</span><span>Назад вернуться</span></footer>`;
-  sideRows = $$('#set .sn').map((el, i) => { el._sec = el.dataset.sec; return { id: 's' + i, items: [el] }; });
+  sideRows = $$('#set .sn').map((el, i) => { el._sec = el.dataset.sec; el._f = toBody; return { id: 's' + i, items: [el] }; });
 }
 const markSide = () => $$('#set .sn').forEach((e) => e.classList.toggle('act', e._sec === setPage));
 function scrollBody(el) {
@@ -233,11 +244,19 @@ function scrollBody(el) {
 /** Вызывается из focus(): курсор на разделе показывает его содержимое, в параметрах прокручивает список. */
 function setFocused(el) {
   if (!el) return;
-  if (zone === 'side') { if (el._sec && el._sec !== setPage) { setPage = el._sec; clearTimeout(bodyT); bodyT = setTimeout(() => renderBody(false), 80); } markSide(); }
+  if (zone === 'side') { if (el._sec && el._sec !== setPage) { setPage = el._sec; clearTimeout(bodyT); bodyT = setTimeout(() => { bodyT = 0; renderBody(false); }, 80); } markSide(); }
   else { $('.sr2.hl')?.classList.remove('hl'); el.closest('.sr2')?.classList.add('hl'); scrollBody(el); }
 }
-function toSide() { zone = 'side'; rows = sideRows; focus(Math.max(0, SECTIONS.findIndex((s) => s[0] === setPage)), 0); }
-function toBody() { if (!bodyRows.length) return; zone = 'body'; rows = bodyRows; focus(0, 0); }
+function toSide(remember = true) {
+  if (remember && selectedElement()) settingsPositions.set(setPage, focusPosition());
+  zone = 'side'; rows = sideRows; focus(Math.max(0, SECTIONS.findIndex((s) => s[0] === setPage)), 0);
+}
+function toBody() {
+  if (bodyT) { clearTimeout(bodyT); bodyT = 0; renderBody(false); }
+  if (!bodyRows.length) return;
+  zone = 'body'; rows = bodyRows;
+  if (!restoreFocus(settingsPositions.get(setPage))) focus(0, 0);
+}
 function setMove(dr, dc) {
   if (zone === 'side') { if (dc > 0) toBody(); else if (dr) { const r = clamp(R + dr, 0, rows.length - 1); focus(r, 0); } return; }
   const el = rows[R] && rows[R].items[C];
@@ -251,11 +270,17 @@ function setMove(dr, dc) {
 }
 function setBack() { if (zone === 'body') toSide(); else closeSet(); }
 function openSet(p) {
+  setReturn = focusPosition(); settingsPositions.clear();
   setPage = SECTIONS.some((s) => s[0] === p) ? p : 'home';
   mode = 'set'; zone = 'side'; overlay(true); $('#set').classList.remove('hidden');
   buildSet(); rows = sideRows; renderBody(false); focus(SECTIONS.findIndex((s) => s[0] === setPage), 0);
 }
-function closeSet() { clearTimeout(bodyT); $('#set').classList.add('hidden'); overlay(false); mode = 'home'; rebuild(false); focus(0, 0); }
+function closeSet() {
+  clearTimeout(bodyT); bodyT = 0;
+  $('#set').classList.add('hidden'); overlay(false); mode = 'home'; buildHome();
+  if (!restoreFocus(setReturn)) focusStart();
+  setReturn = null;
+}
 function bindSet() { if (mode === 'set') changed(); }   // вызывается из модулей обновлений и погоды при смене состояния
 function resetCfg() {
   const keep = cfg.dismiss; for (const k of Object.keys(cfg)) delete cfg[k]; Object.assign(cfg, freshCfg(keep));
@@ -265,48 +290,115 @@ function resetCfg() {
 
 /* ---------- синхронизация раскладки через Google Drive (только облако, без локальной сети) ----------
    Раскладка — не история, поэтому без слияния по полям: побеждает более новая по времени cfg.savedAt. */
-const DR = { connecting: false, busy: false, msg: '' };
+const DR = { connecting:false, busy:false, phase:'', request:0, deleteAfterSync:false, msg:'' };
 function driveState() { try { return JSON.parse(N.driveState()); } catch { return { connected: false, last: 0 }; } }
+function driveRefreshSettings() { if (mode === 'set' && $('#bdin')) structural(); }
+function driveCancelConnect() {
+  try { N.driveConnectCancel(); } catch {}
+  DR.connecting = false;
+  driveRefreshSettings();
+}
 function driveConnect() {
+  if (DR.connecting || DR.busy) return;
   DR.connecting = true;
-  openCodeBox('Google-аккаунт', '<p>Запрашиваем код…</p>', 'Отменить', () => { try { N.driveConnectCancel(); } catch {} DR.connecting = false; structural(); });
-  try { N.driveConnect(); } catch {}
+  openCodeBox('Google-аккаунт', '<p>Запрашиваем код…</p>', 'Отменить', driveCancelConnect);
+  try { N.driveConnect(); } catch { window.lumaDriveConnected('{"error":"NETWORK"}'); }
 }
 function driveQrSvg(code) { try { const u = 'https://www.google.com/device?user_code=' + encodeURIComponent(code || ''); const q = qrcode(0, 'M'); q.addData(u); q.make(); return q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } catch { return ''; } }
 window.lumaDriveCode = (json) => {
+  if (!DR.connecting) return;
   let d = {}; try { d = JSON.parse(json); } catch {}
-  openCodeBox('Google-аккаунт', `<p>Наведите камеру телефона — откроется страница входа с уже вставленным кодом:</p><div class="dr-qr">${driveQrSvg(d.code)}</div><p class="sub">Или вручную на google.com/device, код: <b>${esc(d.code || '')}</b></p>`, 'Отменить', () => { try { N.driveConnectCancel(); } catch {} DR.connecting = false; structural(); });
+  openCodeBox('Google-аккаунт', `<p>Наведите камеру телефона — откроется страница входа с уже вставленным кодом:</p><div class="dr-qr">${driveQrSvg(d.code)}</div><p class="sub">Или вручную на google.com/device, код: <b>${esc(d.code || '')}</b></p>`, 'Отменить', driveCancelConnect);
 };
 window.lumaDriveConnected = (json) => {
-  DR.connecting = false; let r = {}; try { r = JSON.parse(json); } catch {}
-  closeMenu();
-  if (r.error) { DR.msg = { NO_CREDS: 'Не настроены ключи Google в этой сборке.', DEVICE: 'Не получилось начать вход, попробуйте ещё раз.', NETWORK: 'Нет связи с Google.' }[r.error] || 'Вход не удался.'; structural(); return; }
+  if (!DR.connecting) return;
+  DR.connecting = false;
+  let r = {}; try { r = JSON.parse(json); } catch {}
+  if (mode === 'menu') closeMenu();
+  if (r.ok !== true) { DR.msg = { NO_CREDS:'Не настроены ключи Google в этой сборке.', DEVICE:'Не получилось начать вход.', NETWORK:'Нет связи с Google.' }[r.error] || 'Вход не удался.'; driveRefreshSettings(); return; }
   driveSyncNow();
 };
 function driveSyncNow() {
-  if (DR.busy) return; DR.busy = true; DR.msg = 'Синхронизируем…'; structural();
-  try { N.driveFetchRemote(); } catch { DR.busy = false; }
+  if (DR.busy || DR.connecting || !driveState().connected) return;
+  const request = ++DR.request;
+  Object.assign(DR, { busy:true, phase:'read', msg:'Синхронизируем…' });
+  driveRefreshSettings();
+  try { N.driveFetchRemote(request); } catch { driveFinish('NETWORK'); }
+}
+const driveRecord = value => value && typeof value === 'object' && !Array.isArray(value);
+function driveLayout(value) {
+  if (value?.app !== 'LumaLauncherConfig' || value.format !== 1 || !Number.isSafeInteger(value.savedAt) || value.savedAt < 0) return null;
+  const layout = value.cfg;
+  const validRows = rows => Array.isArray(rows) && rows.every(row => typeof row?.id === 'string' && typeof row.on === 'boolean');
+  if (!driveRecord(layout) || !validRows(layout.sections) || !validRows(layout.banner?.order) ||
+      !Array.isArray(layout.apps?.order) || !layout.apps.order.every(id => typeof id === 'string') ||
+      (layout.apps.pin != null && !driveRecord(layout.apps.pin)) || (layout.dismiss != null && !driveRecord(layout.dismiss))) return null;
+  return { ...layout, dismiss:layout.dismiss || {}, savedAt:value.savedAt };
 }
 window.lumaDriveRemote = (json) => {
-  let r = {}; try { r = JSON.parse(json); } catch {}
-  if (r.error) { driveFinish(r.error); return; }
-  if (r.data) {
-    try {
-      const remote = JSON.parse(r.data);
-      if (remote && remote.cfg && (remote.savedAt || 0) > (cfg.savedAt || 0)) {
+  if (DR.phase !== 'read') return;
+  let r;
+  try { r = JSON.parse(json); } catch { driveFinish('REMOTE_FORMAT'); return; }
+  if (!driveRecord(r)) { driveFinish('REMOTE_FORMAT'); return; }
+  if (r.request !== DR.request) return;
+  if (r.ok !== true) { driveFinish(r.error || 'REMOTE_READ'); return; }
+  if (r.missing !== true) {
+    let remote;
+    try { remote = driveLayout(JSON.parse(r.data)); } catch {}
+    if (!remote) { driveFinish('REMOTE_FORMAT'); return; }
+    if (remote.savedAt >= (cfg.savedAt || 0)) {
+      if (remote.savedAt > (cfg.savedAt || 0)) {
         for (const k of Object.keys(cfg)) delete cfg[k];
-        Object.assign(cfg, remote.cfg); cfg.savedAt = remote.savedAt;
-        saveCfg(); buildReg(); if (mode === 'set') structural(); else rebuild(true);
+        Object.assign(cfg, remote);
+        jset('lc.cfg', cfg);
+        buildReg();
+        if (mode === 'home') rebuild(true);
       }
-    } catch {}
+      try { N.driveMarkSynced(); } catch {}
+      driveFinish();
+      return;
+    }
   }
-  try { N.driveUpload(JSON.stringify({ app: 'LumaLauncherConfig', format: 1, savedAt: cfg.savedAt || Date.now(), cfg })); } catch { driveFinish('NETWORK'); }
+  if (!cfg.savedAt) saveCfg();
+  DR.phase = 'write';
+  try { N.driveUpload(JSON.stringify({ app:'LumaLauncherConfig', format:1, savedAt:cfg.savedAt, cfg }), DR.request); }
+  catch { driveFinish('NETWORK'); }
 };
-window.lumaDriveUploaded = (json) => { let r = {}; try { r = JSON.parse(json); } catch {} driveFinish(r.error); };
+window.lumaDriveUploaded = (json) => {
+  if (DR.phase !== 'write') return;
+  let r;
+  try { r = JSON.parse(json); } catch { driveFinish('NETWORK'); return; }
+  if (!driveRecord(r)) { driveFinish('NETWORK'); return; }
+  if (r.request === DR.request) driveFinish(r.ok === true ? '' : r.error || 'NETWORK');
+};
 function driveFinish(err) {
-  DR.busy = false;
-  DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
-  structural();
+  Object.assign(DR, { busy:false, phase:'' });
+  if (DR.deleteAfterSync) {
+    DR.deleteAfterSync = false;
+    driveDeleteRemote();
+    return;
+  }
+  const messages = { NO_AUTH:'Сессия истекла, войдите заново.', NETWORK:'Нет связи с Google.', REMOTE_READ:'Не удалось прочитать раскладку с Google Диска.', REMOTE_FORMAT:'Файл раскладки на Google Диске повреждён или имеет неизвестный формат.' };
+  DR.msg = err ? messages[err] || 'Не получилось синхронизировать.' : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour:'2-digit', minute:'2-digit' });
+  driveRefreshSettings();
+}
+function driveDisconnect() {
+  Object.assign(DR, { connecting:false, busy:false, phase:'', request:DR.request + 1, deleteAfterSync:false, msg:'' });
+  try { N.driveDisconnect(); } catch {}
+  driveRefreshSettings();
+}
+function driveDeleteRemote() {
+  if (DR.phase === 'delete') return;
+  DR.msg = 'Удаляем файл с Диска…';
+  if (DR.phase === 'write') {
+    DR.deleteAfterSync = true;
+    driveRefreshSettings();
+    return;
+  }
+  Object.assign(DR, { busy:true, phase:'delete', request:DR.request + 1 });
+  driveRefreshSettings();
+  try { N.driveDeleteRemote(); }
+  catch { window.lumaDriveDeleted('{"error":"NETWORK"}'); }
 }
 let driveLastAuto = 0;
 function driveAutoSync() {
@@ -321,7 +413,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(() => { if (document.visibilityState === 'visible') driveAutoSync(); }, 5 * 60 * 1000);
 
 window.lumaDriveDeleted = (json) => {
+  if (DR.phase !== 'delete') return;
   let r = {}; try { r = JSON.parse(json); } catch {}
-  DR.msg = r.error ? 'Не получилось удалить файл с Диска. Проверьте сеть.' : '';
-  structural();
+  Object.assign(DR, { busy:false, phase:'', msg:r.ok === true ? '' : 'Не получилось удалить файл с Диска. Проверьте сеть.' });
+  driveRefreshSettings();
 };
