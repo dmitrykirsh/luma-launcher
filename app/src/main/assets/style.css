@@ -75,7 +75,7 @@ button{font:inherit;color:inherit;border:0;background:none;outline:none}
 .app .lab{left:50%;right:auto;width:max-content;max-width:100%;transform:translateX(-50%);margin-top:8px;opacity:1;color:#BFC3CE;font-size:22px}
 .app .cw::after{content:'';position:absolute;inset:0;background:rgba(9,10,14,.2);opacity:0;pointer-events:none}
 :is(.app-dock .track,.sgrid,.agrow):has(.app.on) .app:not(.on) .cw::after{opacity:1}
-.app.on .cw{transform:translateY(-10px) scale(1.08);box-shadow:0 14px 26px rgba(0,0,0,.45)}
+.app.on .cw{transform:translateY(-10px) scale(1.08);outline:3px solid #858382;outline-offset:2px;box-shadow:0 14px 26px rgba(0,0,0,.45)}
 .app.on .lab{padding:0;background:none;color:var(--focus-ink);font-size:24px;text-shadow:0 2px 8px #0B0C10}
 .app-row-head{min-width:0;display:flex;align-items:center;justify-content:space-between;gap:24px;padding:0 96px}
 .app-row-title{font:600 26px var(--body)}
@@ -118,7 +118,7 @@ button{font:inherit;color:inherit;border:0;background:none;outline:none}
 #all .hint,#set .hint{font:400 23px var(--body);color:var(--muted);min-height:30px}
 .abox{position:absolute;left:72px;right:60px;top:190px;bottom:0;overflow:hidden}
 .ag{padding-left:24px}
-.agrow{display:flex;gap:30px;height:232px;padding-top:14px}
+.agrow{display:flex;gap:30px;height:232px;padding-top:22px}
 
 /* настройки: строки как в Luma */
 .sbox{position:absolute;left:86px;right:96px;top:190px;bottom:0;overflow:hidden}
@@ -232,7 +232,8 @@ body.simple #hero.off + .sdock{margin-top:0}
 body.simple .sdock .app-row-head{padding:0}
 body.simple .sdock .track{padding:22px 0 40px;gap:30px}
 body.simple .sdock .app-row-empty{padding:12px 0 20px}
-body.simple .app-rest-title{margin:0 96px;padding:9px 0 4px;border-top:1px solid var(--line)}
+body.simple .app-rest-title{margin:0 96px;padding:10px 0 4px}
 body.simple .sgrid{display:flex;gap:30px;padding:28px 96px 0;height:224px;content-visibility:auto;contain-intrinsic-size:auto 224px}
 body.simple .app-rest-title + .sgrid{padding-top:15px;height:211px;contain-intrinsic-size:auto 211px}
+body.simple .sgrid:has(.app.on){content-visibility:visible}
 .sr2.lock{opacity:.38}
