@@ -30,11 +30,11 @@
 Вручную, без установщика:
 ```bash
 adb connect <IP-ТВ>:5555
-adb install -r -g Luma-Launcher-0.6.5.apk
+adb install -r -g Luma-Launcher-0.6.6.apk
 adb shell pm grant ws.luma.launcher android.permission.READ_TV_LISTINGS
 bash tools/set-default.sh     # назначить домашним и включить службу кнопки «Домой»
 ```
-Откат: `adb shell cmd package set-home-activity com.google.android.apps.tv.launcherx/.home.HomeActivity`.
+Для отката на Google TV отключите службу Luma Launcher в специальных возможностях и верните прежнее назначение командой `adb shell cmd package set-home-activity com.google.android.apps.tv.launcherx/.home.HomeActivity`. В установщике Windows обе операции выполняет пункт 2.
 
 ## Сборка
 ```bash

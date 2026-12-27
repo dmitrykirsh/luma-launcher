@@ -2,6 +2,7 @@ package ws.luma.launcher
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
@@ -16,8 +17,10 @@ class HomeKeyService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (event.packageName?.toString() != "com.google.android.apps.tv.launcherx" || event.className?.toString()?.endsWith(".home.HomeActivity") != true) return
-        val now = System.currentTimeMillis()
-        if (now - last < 1500) return
+        // Distinct HOME presses on Mi TV may be less than a second apart.
+        // Coalesce only events belonging to the same window transition.
+        val now = SystemClock.uptimeMillis()
+        if (now - last < 80) return
         last = now
         openLauncher()
     }
@@ -26,7 +29,8 @@ class HomeKeyService : AccessibilityService() {
     private fun openLauncher() {
         try {
             startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setClass(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         } catch (_: Exception) {}
     }
 

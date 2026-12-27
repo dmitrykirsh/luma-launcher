@@ -25,6 +25,10 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Luma Launcher: тонкая оболочка вокруг веб-интерфейса из assets (так же устроена Luma TV, анимации на ТВ плавные).
@@ -34,6 +38,10 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var net: NetProxy
     private lateinit var driveSync: DriveSync
+    private val homeWorker = Executors.newSingleThreadExecutor { Thread(it, "luma-home-read") }
+    private val latestHome = AtomicLong()
+    private var hasResumed = false
+    private val showWeb = Runnable { if (!isDestroyed && !isFinishing) web.visibility = View.VISIBLE }
     private val iconDir by lazy { File(cacheDir, "icons").apply { mkdirs() } }
     private val loader by lazy { WebViewAssetLoader.Builder().addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this)).build() }
     private val lumaIdPattern = Regex("(?:[1-9][0-9]{0,10}|tmdb:(?:(?:movie|tv):)?[1-9][0-9]{0,15}|ao:[A-Za-z0-9][A-Za-z0-9_-]{0,179})")
@@ -72,25 +80,52 @@ class MainActivity : Activity() {
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         web.visibility = View.INVISIBLE
-        web.postDelayed({ web.visibility = View.VISIBLE }, 3000)   // на случай, если страница не подаст сигнал
+        web.postDelayed(showWeb, 3000)   // на случай, если страница не подаст сигнал
         setContentView(FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(web, FrameLayout.LayoutParams(-1, -1)) })
         web.requestFocus()
         web.loadUrl("https://appassets.androidplatform.net/index.html")
     }
 
-    private fun js(code: String) = runOnUiThread { web.evaluateJavascript(code, null) }
+    private fun js(code: String) = runOnUiThread {
+        if (!isDestroyed && !isFinishing && ::web.isInitialized) web.evaluateJavascript(code, null)
+    }
 
     /** Нажали «Домой» уже в лаунчере: возвращаемся к началу. */
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); js("window.lumaHome && window.lumaHome()") }
     private var focusWatch: Runnable? = null
-    override fun onResume() {
-        super.onResume(); web.onResume(); web.requestFocus(); js("window.lumaResume && window.lumaResume()")
-        // после «Домой» из тяжёлого приложения окно иногда не получает ввод и лаунчер не отвечает на кнопки: если фокуса нет, выводим лаунчер вперёд ещё раз
+    private var focusRetryIssued = false
+    private fun cancelFocusWatch() {
         focusWatch?.let { web.removeCallbacks(it) }
-        val r = Runnable { if (!isFinishing && !hasWindowFocus()) try { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)) } catch (_: Exception) {} }
+        focusWatch = null
+    }
+    override fun onResume() {
+        super.onResume(); web.onResume(); web.requestFocus()
+        // Стартовую загрузку выполняет сама страница.
+        if (hasResumed) js("window.lumaResume && window.lumaResume()") else hasResumed = true
+        // после «Домой» из тяжёлого приложения окно иногда не получает ввод и лаунчер не отвечает на кнопки: если фокуса нет, выводим лаунчер вперёд ещё раз
+        cancelFocusWatch()
+        if (hasWindowFocus() || focusRetryIssued) return
+        val r = Runnable {
+            focusWatch = null
+            if (isFinishing || isDestroyed || hasWindowFocus()) return@Runnable
+            // Повторный запуск сам вызывает onResume. Не создаём цикл поверх системного окна.
+            focusRetryIssued = true
+            try {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } catch (_: Exception) { focusRetryIssued = false }
+        }
         focusWatch = r; web.postDelayed(r, 800)
     }
-    override fun onPause() { super.onPause(); focusWatch?.let { web.removeCallbacks(it) }; web.onPause() }
+    override fun onPause() { cancelFocusWatch(); super.onPause(); web.onPause() }
+    override fun onUserLeaveHint() { cancelFocusWatch(); super.onUserLeaveHint() }
+
+    override fun onDestroy() {
+        latestHome.incrementAndGet()
+        homeWorker.shutdownNow()
+        cancelFocusWatch()
+        web.removeCallbacks(showWeb)
+        super.onDestroy()
+    }
 
     // «Назад» в лаунчере никогда его не закрывает
     @Deprecated("Deprecated in Java")
@@ -98,7 +133,12 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) { web.requestFocus(); js("window.lumaFocus && window.lumaFocus()") }
+        if (hasFocus) {
+            cancelFocusWatch()
+            focusRetryIssued = false
+            web.requestFocus()
+            js("window.lumaFocus && window.lumaFocus()")
+        }
         if (hasFocus) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
@@ -113,28 +153,82 @@ class MainActivity : Activity() {
         diskGet(key)?.let { return it }
         val r = net.serve(req) ?: return null
         if (r.statusCode != 200) return r
-        val bytes = try { r.data.readBytes() } catch (_: Exception) { return null }
+        val bytes = try { r.data.use { it.readBytes() } } catch (_: Exception) { return null }
         if (bytes.size < 500) return null
         diskPut(key, r.mimeType, bytes)
         return WebResourceResponse(r.mimeType, null, 200, "OK", imgHdr, java.io.ByteArrayInputStream(bytes))
     }
 
     private val ext = okhttp3.OkHttpClient.Builder().connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS).readTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
-    private val failed = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val failed = android.util.LruCache<String, Long>(256)
     private val imgHdr = mapOf("Cache-Control" to "max-age=604800", "Access-Control-Allow-Origin" to "*")
-    private fun sha1(s: String) = java.security.MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun sha1(s: String): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-1").digest(s.toByteArray())
+        val hex = "0123456789abcdef"
+        return buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val value = byte.toInt() and 255
+                append(hex[value ushr 4]); append(hex[value and 15])
+            }
+        }
+    }
     private fun gone(code: Int = 504) = WebResourceResponse("text/plain", "utf-8", code, "Gone", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
 
     private fun diskGet(key: String): WebResourceResponse? {
         val f = File(imgDir, key)
         if (f.length() <= 0) return null
-        return WebResourceResponse(try { File(imgDir, "$key.t").readText() } catch (_: Exception) { "image/jpeg" }, null, 200, "OK", imgHdr, f.inputStream())
+        val mime = try { File(imgDir, "$key.t").readText() } catch (_: Exception) { "image/jpeg" }
+        val stream = try { f.inputStream() } catch (_: java.io.IOException) { return null }
+        return WebResourceResponse(mime, null, 200, "OK", imgHdr, stream)
     }
+
+    // Проверяем объём при первой записи и затем раз в 8 МБ, вне потока выдачи картинок.
+    private object ImageCache {
+        private const val STEP = 8L * 1024 * 1024
+        private val written = AtomicLong(STEP)
+        private val trimming = AtomicBoolean()
+        private val worker = Executors.newSingleThreadExecutor { Thread(it, "luma-image-trim") }
+
+        fun added(dir: File, size: Int) {
+            if (written.addAndGet(size.toLong()) < STEP || !trimming.compareAndSet(false, true)) return
+            written.set(0)
+            worker.execute {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    val files = dir.listFiles { file -> file.name.length == 40 } ?: return@execute
+                    var total = files.sumOf { it.length() }
+                    if (total <= 200L * 1024 * 1024) return@execute
+                    for ((file, _) in files.map { it to it.lastModified() }.sortedBy { it.second }) {
+                        if (total <= 160L * 1024 * 1024) break
+                        synchronized(this) {
+                            val bytes = file.length()
+                            if (file.delete()) {
+                                total -= bytes
+                                File(dir, file.name + ".t").delete()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // При нехватке места следующая запись повторит проверку.
+                    written.set(STEP)
+                } finally { trimming.set(false) }
+            }
+        }
+    }
+
     private fun diskPut(key: String, mime: String, bytes: ByteArray) {
         try {
-            val tmp = File(imgDir, "$key.tmp"); tmp.writeBytes(bytes); File(imgDir, "$key.t").writeText(mime); tmp.renameTo(File(imgDir, key))
-            val files = imgDir.listFiles { x -> x.name.length == 40 }
-            if (files != null && files.sumOf { it.length() } > 200L * 1024 * 1024) files.sortedBy { it.lastModified() }.take(files.size / 3).forEach { it.delete(); File(imgDir, it.name + ".t").delete() }
+            val tmp = File.createTempFile("img-", ".tmp", imgDir)
+            try {
+                tmp.writeBytes(bytes)
+                synchronized(ImageCache) {
+                    val target = File(imgDir, key)
+                    if (target.length() > 0) return
+                    File(imgDir, "$key.t").writeText(mime)
+                    if (!tmp.renameTo(target)) return
+                }
+            } finally { tmp.delete() }
+            ImageCache.added(imgDir, bytes.size)
         } catch (_: Exception) {}
     }
 
@@ -157,7 +251,7 @@ class MainActivity : Activity() {
                 if (res != null) return res
             } catch (_: Exception) {}
         }
-        failed[url] = System.currentTimeMillis() + 120_000
+        failed.put(url, System.currentTimeMillis() + 120_000)
         return gone()
     }
     private val extProxy by lazy { ext.newBuilder().proxy(java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", 1080))).build() }
@@ -168,8 +262,9 @@ class MainActivity : Activity() {
         val uri = try { Uri.parse(u) } catch (_: Exception) { return null }
         if (uri.scheme != "content" && uri.scheme != "android.resource") return null
         return try {
-            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            WebResourceResponse(contentResolver.getType(uri)?.takeIf { it.startsWith("image") } ?: "image/png", null, 200, "OK", mapOf("Cache-Control" to "max-age=3600"), java.io.ByteArrayInputStream(bytes))
+            val mime = contentResolver.getType(uri)?.takeIf { it.startsWith("image") } ?: "image/png"
+            val stream = contentResolver.openInputStream(uri) ?: return gone(404)
+            WebResourceResponse(mime, null, 200, "OK", mapOf("Cache-Control" to "max-age=3600"), stream)
         } catch (_: Exception) { gone(404) }
     }
 
@@ -206,18 +301,46 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
+        /** WebView блокирует JS на время синхронного вызова моста. Читаем провайдеры в фоне. */
+        @JavascriptInterface fun refreshHome(includeChannels: Boolean, requestId: Int) {
+            val generation = latestHome.incrementAndGet()
+            fun reply(json: String) {
+                js("window.lumaDataReady && window.lumaDataReady($requestId,${JSONObject.quote(json)})")
+            }
+            try {
+                homeWorker.execute {
+                    val data = JSONObject()
+                    fun read(key: String, load: () -> Any) {
+                        if (generation != latestHome.get()) return
+                        // Сбой одного источника не должен сбрасывать остальные разделы.
+                        try { data.put(key, load()) } catch (_: Exception) {}
+                    }
+                    read("apps") { installedApps() }
+                    read("lumaOn") { lumaInstalled() }
+                    read("feed") { JSONObject(readFeed()) }
+                    read("tv") { if (includeChannels) loadChannels() else emptyChannels() }
+                    val json = try {
+                        if (generation == latestHome.get()) data.toString() ?: "{}" else "{}"
+                    } catch (_: Exception) { "{}" }
+                    reply(json)
+                }
+            } catch (_: RejectedExecutionException) { reply("{}") }
+        }
+
         /** [{p: пакет, l: название, tv: есть вход для ТВ}] без самого лаунчера. */
-        @JavascriptInterface fun apps(): String {
+        @JavascriptInterface fun apps(): String = installedApps().toString()
+        private fun installedApps(): JSONArray {
             val pm = packageManager
             val out = LinkedHashMap<String, JSONObject>()
             for ((cat, tv) in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER to true, Intent.CATEGORY_LAUNCHER to false)) {
                 for (r in pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(cat), 0)) {
                     val p = r.activityInfo.packageName
                     if (p == packageName || out.containsKey(p)) continue
-                    out[p] = JSONObject().put("p", p).put("l", r.loadLabel(pm).toString()).put("tv", tv)
+                    val label = try { r.loadLabel(pm).toString() } catch (_: Exception) { p }
+                    out[p] = JSONObject().put("p", p).put("l", label).put("tv", tv)
                 }
             }
-            return JSONArray(out.values.toList()).toString()
+            return JSONArray(out.values.toList())
         }
 
         @JavascriptInterface fun launch(pkg: String) {
@@ -232,9 +355,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun lumaInstalled(): Boolean = try { packageManager.getPackageInfo("ws.luma.tv", 0); true } catch (_: Exception) { false }
 
         /** Лента Luma (история с прогрессом, избранное, подборка баннера): файл, который Luma TV публикует через ContentProvider. */
-        @JavascriptInterface fun feed(): String = try {
+        @JavascriptInterface fun feed(): String = try { readFeed() } catch (_: Exception) { "{}" }
+        private fun readFeed(): String =
             contentResolver.openInputStream(Uri.parse("content://ws.luma.tv.feed/home.json"))?.bufferedReader()?.use { it.readText() } ?: "{}"
-        } catch (_: Exception) { "{}" }
 
         @JavascriptInterface fun openLuma(id: String, play: Boolean) {
             if (!lumaIdPattern.matches(id) && !(play && lumaVideoIdPattern.matches(id))) return
@@ -250,41 +373,46 @@ class MainActivity : Activity() {
          * Каналы других приложений на Google TV: «Продолжить просмотр» (Watch Next) и подборки (preview-каналы YouTube, Зона и др.).
          * Нужно разрешение READ_TV_LISTINGS, его выдаёт adb. Возвращает {ok, channels:[{id,p,app,name,items:[...]}], next:[...]} или {error}.
          */
-        @JavascriptInterface fun channels(): String {
+        @JavascriptInterface fun channels(): String = loadChannels().toString()
+        private fun emptyChannels() = JSONObject().put("ok", true).put("channels", JSONArray()).put("next", JSONArray())
+        private fun loadChannels(): JSONObject {
             val out = JSONObject()
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                return out.put("ok", true).put("channels", JSONArray()).put("next", JSONArray()).toString()
-            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyChannels()
             try {
                 val pm = packageManager
+                val labels = HashMap<String, String>()
+                fun label(pkg: String) = labels.getOrPut(pkg) {
+                    try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+                }
                 val chans = LinkedHashMap<Long, JSONObject>()
                 contentResolver.query(android.media.tv.TvContract.Channels.CONTENT_URI, arrayOf("_id", "package_name", "display_name", "type", "browsable"), null, null, null)?.use { c ->
                     while (c.moveToNext()) {
                         if (c.getString(3) != "TYPE_PREVIEW") continue
                         val pkg = c.getString(1) ?: continue
-                        val app = try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+                        val app = label(pkg)
                         chans[c.getLong(0)] = JSONObject().put("id", c.getLong(0)).put("p", pkg).put("app", app).put("name", c.getString(2) ?: app).put("browsable", c.getInt(4) == 1).put("items", JSONArray())
                     }
                 }
-                val cols = arrayOf("channel_id", "title", "short_description", "poster_art_uri", "thumbnail_uri", "poster_art_aspect_ratio", "intent_uri", "weight", "duration_millis", "last_playback_position_millis", "package_name")
-                fun item(c: android.database.Cursor) = JSONObject().put("t", c.getString(1) ?: "").put("d", c.getString(2) ?: "")
-                    .put("img", (c.getString(3) ?: c.getString(4)) ?: "").put("ar", c.getInt(5)).put("uri", c.getString(6) ?: "")
-                    .put("pct", if (c.getLong(8) > 0 && c.getLong(9) > 0) (c.getLong(9) * 100 / c.getLong(8)).toInt() else 0)
-                contentResolver.query(android.media.tv.TvContract.PreviewPrograms.CONTENT_URI, cols, null, null, "weight DESC")?.use { c ->
-                    while (c.moveToNext()) { val ch = chans[c.getLong(0)] ?: continue; if (ch.getJSONArray("items").length() < 30) ch.getJSONArray("items").put(item(c)) }
+                // У WatchNextPrograms нет channel_id и weight: провайдер может отклонить всю выборку.
+                val cols = arrayOf("title", "short_description", "poster_art_uri", "thumbnail_uri", "poster_art_aspect_ratio", "intent_uri", "duration_millis", "last_playback_position_millis")
+                fun item(c: android.database.Cursor) = JSONObject().put("t", c.getString(0) ?: "").put("d", c.getString(1) ?: "")
+                    .put("img", (c.getString(2) ?: c.getString(3)) ?: "").put("ar", c.getInt(4)).put("uri", c.getString(5) ?: "")
+                    .put("pct", if (c.getLong(6) > 0 && c.getLong(7) > 0) (c.getLong(7) * 100 / c.getLong(6)).toInt().coerceIn(0, 100) else 0)
+                if (chans.isNotEmpty()) contentResolver.query(android.media.tv.TvContract.PreviewPrograms.CONTENT_URI, cols + "channel_id", null, null, "weight DESC")?.use { c ->
+                    while (c.moveToNext()) { val ch = chans[c.getLong(cols.size)] ?: continue; if (ch.getJSONArray("items").length() < 30) ch.getJSONArray("items").put(item(c)) }
                 }
                 val next = JSONArray()
-                contentResolver.query(android.media.tv.TvContract.WatchNextPrograms.CONTENT_URI, cols, null, null, null)?.use { c ->
-                    while (c.moveToNext() && next.length() < 30) {
-                        val pkg = c.getString(10) ?: ""
-                        val app = try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+                contentResolver.query(android.media.tv.TvContract.WatchNextPrograms.CONTENT_URI, cols + "package_name", null, null, null)?.use { c ->
+                    while (next.length() < 30 && c.moveToNext()) {
+                        val pkg = c.getString(cols.size) ?: ""
+                        val app = label(pkg)
                         next.put(item(c).put("p", pkg).put("app", app))
                     }
                 }
                 val arr = JSONArray(); for (ch in chans.values) if (ch.getJSONArray("items").length() > 0) arr.put(ch)
                 out.put("ok", true).put("channels", arr).put("next", next)
             } catch (e: SecurityException) { out.put("error", "PERMISSION") } catch (e: Exception) { out.put("error", e.toString()) }
-            return out.toString()
+            return out
         }
 
         /** Запуск по intent_uri из канала. */
@@ -371,7 +499,12 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openSystemSettings() { runOnUiThread { try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} } }
 
         /** Страница отрисовала первый кадр: показываем WebView (самый первый кадр WebView иногда рисуется в неверном масштабе). */
-        @JavascriptInterface fun ready() { runOnUiThread { web.postDelayed({ web.visibility = View.VISIBLE }, 120) } }
+        @JavascriptInterface fun ready() { runOnUiThread {
+            if (!isDestroyed && !isFinishing && web.visibility != View.VISIBLE) {
+                web.removeCallbacks(showWeb)
+                web.postDelayed(showWeb, 120)
+            }
+        } }
 
         /** Лаунчер сейчас главный экран ТВ (роль HOME). */
         @JavascriptInterface fun isDefaultHome(): Boolean = try {

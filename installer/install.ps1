@@ -240,9 +240,23 @@ function Set-Default {
     }
     Sh 'settings put secure accessibility_enabled 1' | Out-Null
     $homePkg = Get-HomePkg
-    if ($homePkg -eq $PkgLauncher) { Say 'Готово: Luma Launcher назначен домашним экраном.' 'Green' }
+    if ($homePkg -eq $PkgLauncher) { Say 'Android назначил Luma Launcher домашним экраном.' 'Green' }
     elseif (-not $homePkg) { Say 'Команда выполнена, но проверить назначение на этой версии Android нельзя. Нажмите «Домой» на пульте: должен открыться Luma Launcher.' 'Yellow' }
     else { Say "Система пока считает домашним экраном $homePkg. Нажмите «Домой» на пульте; если откроется не лаунчер, выберите Luma Launcher в настройках ТВ (Приложения → Домашний экран)." 'Yellow' }
+    # Некоторые прошивки выдают роль HOME, но продолжают открывать Google TV.
+    # После установки APK Android может отклонить включение службы без ошибки ADB.
+    Start-Sleep -Milliseconds 900
+    $enabled = ((Sh 'settings get secure enabled_accessibility_services').Trim() -split ':')
+    $serviceOn = ($enabled -contains $Svc -or $enabled -contains "$PkgLauncher/.HomeKeyService") -and
+        (Sh 'settings get secure accessibility_enabled').Trim() -eq '1'
+    $resolved = Sh 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME'
+    if (-not $serviceOn) {
+        Say 'Служба кнопки «Домой» не включилась. Откройте на ТВ настройки специальных возможностей и включите Luma Launcher. Если Android ограничил доступ, проверьте разрешения в карточке приложения.' 'Yellow'
+    } elseif ($resolved -match 'launcherx/|setupwraith/') {
+        Say 'Прошивка запускает системный экран. Служба Luma включена. Проверьте кнопку «Домой» на пульте.' 'Yellow'
+    } else {
+        Say 'Служба кнопки «Домой» включена. Проверьте переход с пульта.' 'DarkGray'
+    }
     Sh "am start -n $PkgLauncher/.MainActivity" | Out-Null
 }
 

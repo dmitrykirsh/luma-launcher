@@ -29,13 +29,18 @@ const GICON = { 'Лаунчер': 'apps', Luma: 'film', 'Google TV': 'tv' };
 
 let setPage = 'home', zone = 'side', sideRows = [], bodyRows = [], models = [], expand = {}, bodyT = 0, setReturn = null;
 const settingsPositions = new Map();
+let tileName;
 const SECTIONS = [['home', 'grid', 'Главный экран'], ['banner', 'img', 'Верхний баннер'], ['apps', 'apps', 'Приложения'], ['net', 'cloud', 'Погода и сеть'], ['data', 'data', 'Данные и обновления'], ['about', 'info', 'О лаунчере']];
 const cntOf = (b) => (b.apps ? '' : ` · ${b.items.length}`);
+const settingCount = (n, one, few, many) => {
+  const last = n % 10, teens = n % 100;
+  return n + ' ' + (teens >= 11 && teens <= 14 ? many : last === 1 ? one : last >= 2 && last <= 4 ? few : many);
+};
 
 /* краткая сводка под названием раздела */
 function sideSub(id) {
-  if (id === 'home') return isSimple() ? 'Простой вид' : `${blockList().filter((s) => s.on).length} рядов`;
-  if (id === 'banner') return isSimple() ? 'Тренд недели' : cfg.hero ? `${heroItems().length} слайдов` : 'Выключен';
+  if (id === 'home') return isSimple() ? 'Простой вид' : settingCount(blockList().filter((s) => s.on).length, 'ряд', 'ряда', 'рядов');
+  if (id === 'banner') return !cfg.hero ? 'Выключен' : isSimple() ? 'Тренд недели' : settingCount(heroItems().length, 'слайд', 'слайда', 'слайдов');
   if (id === 'apps') return `${pinned().length} в ряду из ${apps.length}`;
   if (id === 'net') return (cfg.weather && wx.city ? wx.city : 'Погода') + (netOn ? '' : ' · нет сети');
   if (id === 'data') return updAny() ? 'Есть обновление' : (lumaFeed() ? 'Luma подключена' : 'Luma не найдена');
@@ -67,10 +72,13 @@ function orderModels(scope) {
 }
 /** Вид главного экрана и блокировка настроек, которые в простом виде не работают. */
 const viewModel = () => ({ t: 'seg', key: 'view', icon: 'grid', lab: 'Вид главного экрана', sub: () => (isSimple() ? 'Баннер недели, избранные приложения и все приложения: легко и плавно' : 'Свои ряды, источники и рекомендации'), opts: [{ v: 'simple', l: 'Простой' }, { v: 'full', l: 'Расширенный' }], get: () => (isSimple() ? 'simple' : 'full'), set: (v) => { cfg.view = v; setTimeout(structural, 0); } });
-const lockAll = (arr) => arr.map((x) => (x.t === 'head' || x.t === 'note' ? x : { ...x, locked: true }));
 function modelsFor(id) {
   const m = modelsForRaw(id);
-  if (id === 'home') return [viewModel(), ...(isSimple() ? [{ t: 'note', text: 'В простом виде порядок экрана задан: баннер «В тренде на этой неделе» из Luma, избранные приложения и все остальные. Ряды и источники доступны в расширенном виде.' }, ...lockAll(m.filter((x) => x.t !== 'map'))] : m)];
+  if (id === 'home') return [viewModel(), ...(isSimple() ? [
+    { t: 'head', text: 'Порядок на главном экране' },
+    { t: 'note', text: 'Сверху показывается баннер недели, если он включён. Под ним идут избранные приложения и список остальных.' },
+    { t: 'note', text: 'Чтобы настроить ряды и источники, выберите «Расширенный».' }
+  ] : m)];
   if (!isSimple()) return m;
   if (id === 'banner') return [m[0], { t: 'note', text: 'Источники баннера настраиваются в расширенном виде.' }];
   if (id === 'data') return m.map((x) => (x.key === 'chan' ? { ...x, locked: true } : x));
@@ -85,7 +93,7 @@ function modelsForRaw(id) {
   if (id === 'apps') {
     const all = appList(), pin = all.filter((a) => cfg.apps.pin && cfg.apps.pin[a.p]), rest = all.filter((a) => !(cfg.apps.pin && cfg.apps.pin[a.p])), out = [];
     out.push({ t: 'head', text: `В ряду на главном экране · ${pin.length}` });
-    out.push({ t: 'note', text: 'OK открывает действия: переместить приложение или убрать из ряда.' });
+    out.push({ t: 'note', text: !all.length ? 'Приложения не найдены.' : !pin.length ? 'Выберите приложение ниже и нажмите OK, чтобы добавить его в избранное.' : 'Нажмите OK, чтобы переместить приложение или убрать его из ряда.' });
     for (let i = 0; i < pin.length; i += 5) out.push({ t: 'tiles', pinned: true, apps: pin.slice(i, i + 5), key: `p${i}` });
     if (rest.length) { out.push({ t: 'head', text: `Остальные · ${rest.length}` }); out.push({ t: 'note', text: 'OK добавляет в ряд. Все они остаются в «Все приложения».' }); for (let i = 0; i < rest.length; i += 5) out.push({ t: 'tiles', pinned: false, apps: rest.slice(i, i + 5), key: `r${i}` }); }
     return out;
@@ -93,17 +101,17 @@ function modelsForRaw(id) {
   if (id === 'net') return [
     { t: 'sw', key: 'wx', icon: 'sun', lab: 'Погода рядом с часами', sub: () => (wx.city ? `${wx.city}${wx.t !== undefined ? ', ' + Math.round(wx.t) + '°' : ''} · город определяется по сети` : 'Город определяется по сети'), get: () => cfg.weather, set: (x) => { cfg.weather = x; paintTop(); if (x) loadWeather(true); } },
     { t: 'act', key: 'wxr', icon: 'refresh', lab: 'Обновить погоду', sub: 'Запросить прогноз сейчас', f: () => loadWeather(true) },
-    { t: 'info', key: 'net', icon: 'cloud', lab: 'Интернет', sub: 'Значок «нет сети» появляется рядом с часами', val: netOn ? 'Есть' : 'Нет', vc: netOn ? 'ok' : 'bad' }];
+    { t: 'info', key: 'net', icon: 'cloud', lab: 'Интернет', sub: 'Значок «нет сети» появляется рядом с часами', val: () => netOn ? 'Есть' : 'Нет', vc: () => netOn ? 'ok' : 'bad' }];
   if (id === 'data') {
     const perm = tv.error === 'PERMISSION', out = [
       { t: 'head', text: 'Google-аккаунт · основной способ синхронизации' },
       ...(driveState().connected ? [
         { t: 'who', key: 'drwho', lab: driveState().name || 'Google-аккаунт', sub: driveState().email || '', photo: driveState().photo || '', val: 'Подключено', vc: 'ok' },
         { t: 'act', key: 'drsync', icon: 'refresh', lab: 'Синхронизировать сейчас', sub: () => DR.msg || 'Раскладка и приложения хранятся в вашем Google Диске и синхронизируются сами', f: () => driveSyncNow() },
-        { t: 'act', key: 'droff', icon: 'reset', lab: 'Отключить Google-аккаунт', sub: 'Синхронизация раскладки остановится', f: () => openMenu('Отключить Google-аккаунт?', [{ t: 'Отключить', f: driveDisconnect }, { t: 'Отмена' }]) },
-        { t: 'act', key: 'drwipe', icon: 'reset', lab: 'Удалить данные с Диска', sub: 'Файл раскладки будет удалён из вашего Google Диска, вход отключится', f: () => openMenu('Удалить файл с Google Диска и отключить?', [{ t: 'Удалить и отключить', f: driveDeleteRemote }, { t: 'Отмена' }]) }
+        { t: 'act', key: 'droff', icon: 'reset', lab: 'Отключить Google-аккаунт', sub: 'Синхронизация раскладки остановится', f: () => openMenu('Отключить Google-аккаунт?', [{ t: 'Отмена' }, { t: 'Отключить', f: driveDisconnect }]) },
+        { t: 'act', key: 'drwipe', icon: 'reset', lab: 'Удалить данные с Диска', sub: 'Файл раскладки будет удалён из вашего Google Диска, вход отключится', f: () => openMenu('Удалить файл с Google Диска и отключить аккаунт?', [{ t: 'Отмена' }, { t: 'Удалить и отключить', f: driveDeleteRemote }]) }
       ] : [
-        { t: 'act', key: 'drconn', icon: 'cloud', lab: 'Войти через Google', sub: 'Раскладка и закреплённые приложения будут синхронизироваться через ваш Google Диск — код сканируется с телефона, не из этой сети', f: () => driveConnect() }
+        { t: 'act', key: 'drconn', icon: 'cloud', lab: 'Войти через Google', sub: () => DR.msg || 'Синхронизируйте раскладку и избранные приложения через Google Диск. Для входа нужен телефон.', f: () => driveConnect() }
       ]),
       { t: 'head', text: 'Источники данных' },
       { t: 'sw', key: 'luma', icon: 'film', lab: 'Luma', sub: () => (lumaOn ? (feed.at ? `Лента обновлена: ${new Date(feed.at).toLocaleString('ru')}` : 'Лента ещё не получена') : 'Luma TV не установлена'), get: () => cfg.luma, set: (x) => { cfg.luma = x; } },
@@ -126,7 +134,7 @@ function modelsForRaw(id) {
     { t: 'info', key: 'v2', icon: 'film', lab: 'Luma TV', sub: 'github.com/dmitrykirsh/luma-tv', val: curVer('luma') || 'не установлена' },
     { t: 'seg', key: 'perf', icon: 'timer', lab: 'Лёгкий режим', sub: () => 'Для слабых ТВ: фон не движется, переходы короче' + (cfg.perf === 'on' || cfg.perf === 'off' ? '' : (liteOn() ? ' · сейчас включён' : ' · сейчас выключен')), opts: [{ v: 'auto', l: 'Авто' }, { v: 'on', l: 'Вкл' }, { v: 'off', l: 'Выкл' }], get: () => cfg.perf || 'auto', set: (v) => { setPerf(v); } },
     { t: 'act', key: 'sys', icon: 'gear', lab: 'Системные настройки ТВ', sub: 'Сеть, экран, звук', f: () => N && N.openSystemSettings() },
-    { t: 'act', key: 'reset', icon: 'reset', lab: 'Сбросить настройки', sub: 'Вернуть стандартные ряды, баннер и приложения', f: () => openMenu('Сбросить настройки?', [{ t: 'Сбросить', f: resetCfg }, { t: 'Отмена' }]) }];
+    { t: 'act', key: 'reset', icon: 'reset', lab: 'Сбросить настройки', sub: 'Вернуть стандартные ряды, баннер и приложения', f: () => openMenu('Сбросить настройки?', [{ t: 'Отмена' }, { t: 'Сбросить', f: resetCfg }]) }];
 }
 
 /* ---------- отрисовка ---------- */
@@ -148,17 +156,27 @@ function inner(m) {
 function mapHtml() {
   const rowsOn = blockList().filter((s) => s.on), hero = cfg.hero ? heroItems().length : 0;
   const strip = (s) => { const b = REG[s.id], kind = b.apps ? 'app' : (b.items[0] || {}).cls || 'poster', n = kind === 'land' ? 4 : kind === 'poster' ? 7 : 5; return `<div class="mstrip"><em>${esc(b.title)}</em><div class="mcards k-${kind}">${'<i></i>'.repeat(n)}</div></div>`; };
-  return `<div class="mframe"><div class="mhero ${hero ? '' : 'off'}"><b>${hero ? 'Баннер' : 'Баннер выключен'}</b>${hero ? `<span>${hero} слайдов</span>` : ''}</div>${rowsOn.slice(0, 4).map(strip).join('')}${rowsOn.length > 4 ? `<div class="mmore">ещё рядов: ${rowsOn.length - 4}</div>` : ''}</div>`;
+  return `<div class="mframe"><div class="mhero ${hero ? '' : 'off'}"><b>${hero ? 'Баннер' : cfg.hero ? 'Нет слайдов' : 'Баннер выключен'}</b>${hero ? `<span>${settingCount(hero, 'слайд', 'слайда', 'слайдов')}</span>` : ''}</div>${rowsOn.slice(0, 4).map(strip).join('')}${rowsOn.length > 4 ? `<div class="mmore">ещё рядов: ${rowsOn.length - 4}</div>` : ''}</div>`;
 }
 function rowHtml(m, i) {
   if (m.t === 'head') return `<h3 class="sh">${esc(m.text)}</h3>`;
   if (m.t === 'note') return `<p class="sno">${esc(m.text)}</p>`;
   if (m.locked) return `<div class="sr2 lock r-${m.t}" data-m="${i}">${m.t === 'ord' ? `<span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>` : inner(m)}</div>`;
   if (m.t === 'map') return `<div class="smap" id="smap">${mapHtml()}<p>Так выглядит главный экран. Порядок и состав меняются ниже.</p></div>`;
-  if (m.t === 'tiles') return `<div class="tiles" data-m="${i}">${m.apps.map((a) => `<button type="button" class="tile f" tabindex="-1" data-focus-key="app:${esc(a.p)}"><img src="icon/${esc(a.p)}.png" alt="" onerror="this.style.visibility='hidden'"><span>${esc(a.l)}</span></button>`).join('')}</div>`;
+  if (m.t === 'tiles') return `<div class="tiles" data-m="${i}">${m.apps.map((a) => `<button type="button" class="tile f" tabindex="-1" data-focus-key="app:${esc(a.p)}"><i class="tile-art" aria-hidden="true">${esc((a.l || a.p).slice(0, 1).toUpperCase())}<img src="icon/${esc(a.p)}.png" alt="" onerror="this.remove()"></i><span>${esc(a.l || a.p)}</span></button>`).join('')}</div>`;
   if (m.t === 'ord') return `<div class="sr2 ord f" role="group" aria-label="${esc(m.lab)}" tabindex="-1" data-m="${i}" data-focus-key="setting:${esc(m.key)}"><span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>${m.up ? `<button type="button" class="mbt f" tabindex="-1" data-b="up" data-focus-key="setting:${esc(m.key)}:up" aria-label="Поднять ${esc(m.lab)}">${ic('up')}</button>` : ''}${m.down ? `<button type="button" class="mbt f" tabindex="-1" data-b="down" data-focus-key="setting:${esc(m.key)}:down" aria-label="Опустить ${esc(m.lab)}">${ic('down')}</button>` : ''}</div>`;
-  if (m.locked) return `<div class="sr2 lock r-${m.t}" data-m="${i}">${m.t === 'ord' ? `<span class="si2">${ic(m.icon)}</span><span class="st2"><b>${esc(m.lab)}</b><small>${esc(m.sub)}</small></span>` : inner(m)}</div>`;
   return `<div class="sr2 f r-${m.t}" role="${m.t === 'info' || m.t === 'who' ? 'group' : 'button'}" tabindex="-1" data-m="${i}" data-focus-key="setting:${esc(m.key)}">${inner(m)}</div>`;
+}
+function settingState(el, m) {
+  if (m.t === 'sw') {
+    el.setAttribute('role', 'switch');
+    el.setAttribute('aria-checked', String(!!m.get()));
+  } else if (m.t === 'grp') el.setAttribute('aria-expanded', String(!!m.open));
+  else if (m.t === 'seg') {
+    const option = m.opts.find(o => o.v === m.get());
+    if (option) el.setAttribute('aria-label', m.lab + ', ' + option.l);
+  }
+  if (m.locked) el.setAttribute('aria-disabled', 'true');
 }
 function renderBody(keep) {
   const was = keep && zone === 'body' ? focusPosition() : null;
@@ -167,6 +185,7 @@ function renderBody(keep) {
   bodyRows = [];
   $$('#bdin [data-m]').forEach((el) => {
     const m = models[+el.dataset.m]; el._m = m; let items = [el];
+    settingState(el, m);
     if (m.locked) return;   // заблокировано в простом виде: ни фокуса, ни действий
     if (m.t === 'ord') {
       el._f = () => { m.off(); structural(); };
@@ -196,7 +215,13 @@ function renderBody(keep) {
 }
 /** Изменилось значение: перерисовать подписи и сводки без пересборки строк (поэтому ничего не мигает). */
 function changed() {
-  $$('#bdin [data-m]').forEach((el) => { const m = el._m; if (m && ['sw', 'seg', 'step', 'act', 'info'].includes(m.t)) el.innerHTML = inner(m); });
+  $$('#bdin [data-m]').forEach((el) => {
+    const m = el._m;
+    if (m && ['sw', 'seg', 'step', 'act', 'info'].includes(m.t)) {
+      el.innerHTML = inner(m);
+      settingState(el, m);
+    }
+  });
   const mp = $('#smap'); if (mp) $('.mframe', mp).outerHTML = mapHtml();
   $$('#set .sn').forEach((e) => setText($('small', e), sideSub(e._sec)));
 }
@@ -231,24 +256,44 @@ function moveApp(a, d) {
 function buildSet() {
   $('#set').innerHTML = `<aside class="sb"><h2>Настройки</h2><nav>${SECTIONS.map(([id, icon, title]) => `<button type="button" class="sn f" tabindex="-1" data-sec="${id}"><span class="si2" aria-hidden="true">${ic(icon)}</span><span class="st2"><b>${esc(title)}</b><small>${esc(sideSub(id))}</small></span></button>`).join('')}</nav></aside>
     <div class="bd"><div class="bdin" id="bdin"></div></div>
+    <p class="tile-name"></p>
     <footer class="hints"><span>▲▼ выбрать</span><span>◀▶ изменить</span><span>OK подтвердить</span><span>Назад вернуться</span></footer>`;
+  tileName = $('#set .tile-name');
   sideRows = $$('#set .sn').map((el, i) => { el._sec = el.dataset.sec; el._f = toBody; return { id: 's' + i, items: [el] }; });
 }
-const markSide = () => $$('#set .sn').forEach((e) => e.classList.toggle('act', e._sec === setPage));
+const markSide = () => $$('#set .sn').forEach((e) => {
+  e.classList.toggle('act', e._sec === setPage);
+  e.setAttribute('aria-current', e._sec === setPage ? 'page' : 'false');
+});
 function scrollBody(el) {
   const b = $('#bdin'), vp = $('#set .bd'); if (!b || !vp) return;
-  const row = el && el.closest('[data-m]'); let y = 0;
-  if (row) y = clamp(row.offsetTop - 260, 0, Math.max(0, b.scrollHeight - vp.clientHeight));
+  const row = el && el.closest('[data-m]');
+  let y = 0;
+  if (row) {
+    const top = row.offsetTop, bottom = top + row.offsetHeight;
+    const height = vp.clientHeight, max = Math.max(0, b.scrollHeight - height);
+    y = Math.min(b._offset || 0, max);
+    if (top < y + 8) y = Math.max(0, top - 8);
+    else if (bottom > y + height - 8) y = Math.min(max, bottom - height + 8);
+    if (row === b.querySelector('[data-m]')) y = 0;
+  }
+  b._offset = y;
   b.style.transform = `translate3d(0,${-y}px,0)`;
 }
 /** Вызывается из focus(): курсор на разделе показывает его содержимое, в параметрах прокручивает список. */
 function setFocused(el) {
   if (!el) return;
+  if (tileName) {
+    const label = el.classList.contains('tile') && $('span', el);
+    setText(tileName, label && label.scrollWidth > label.clientWidth ? label.textContent : '');
+  }
   if (zone === 'side') { if (el._sec && el._sec !== setPage) { setPage = el._sec; clearTimeout(bodyT); bodyT = setTimeout(() => { bodyT = 0; renderBody(false); }, 80); } markSide(); }
   else { $('.sr2.hl')?.classList.remove('hl'); el.closest('.sr2')?.classList.add('hl'); scrollBody(el); }
 }
 function toSide(remember = true) {
   if (remember && selectedElement()) settingsPositions.set(setPage, focusPosition());
+  $('#set .sr2.hl')?.classList.remove('hl');
+  scrollBody(null);
   zone = 'side'; rows = sideRows; focus(Math.max(0, SECTIONS.findIndex((s) => s[0] === setPage)), 0);
 }
 function toBody() {
@@ -280,6 +325,7 @@ function closeSet() {
   $('#set').classList.add('hidden'); overlay(false); mode = 'home'; buildHome();
   if (!restoreFocus(setReturn)) focusStart();
   setReturn = null;
+  resumeRefresh();
 }
 function bindSet() { if (mode === 'set') changed(); }   // вызывается из модулей обновлений и погоды при смене состояния
 function resetCfg() {
@@ -300,6 +346,7 @@ function driveCancelConnect() {
 }
 function driveConnect() {
   if (DR.connecting || DR.busy) return;
+  DR.msg = '';
   DR.connecting = true;
   openCodeBox('Google-аккаунт', '<p>Запрашиваем код…</p>', 'Отменить', driveCancelConnect);
   try { N.driveConnect(); } catch { window.lumaDriveConnected('{"error":"NETWORK"}'); }
@@ -308,7 +355,9 @@ function driveQrSvg(code) { try { const u = 'https://www.google.com/device?user_
 window.lumaDriveCode = (json) => {
   if (!DR.connecting) return;
   let d = {}; try { d = JSON.parse(json); } catch {}
-  openCodeBox('Google-аккаунт', `<p>Наведите камеру телефона — откроется страница входа с уже вставленным кодом:</p><div class="dr-qr">${driveQrSvg(d.code)}</div><p class="sub">Или вручную на google.com/device, код: <b>${esc(d.code || '')}</b></p>`, 'Отменить', driveCancelConnect);
+  const qr = d.code && driveQrSvg(d.code);
+  if (!d.code) { window.lumaDriveConnected('{"error":"DEVICE"}'); return; }
+  openCodeBox('Вход через Google', `${qr ? `<p>Наведите камеру телефона на QR-код.</p><div class="dr-qr">${qr}</div>` : ''}<p class="sub">${qr ? 'Или откройте' : 'Откройте'} google.com/device и введите код</p><p class="dr-code">${esc(d.code)}</p>`, 'Отменить', driveCancelConnect);
 };
 window.lumaDriveConnected = (json) => {
   if (!DR.connecting) return;

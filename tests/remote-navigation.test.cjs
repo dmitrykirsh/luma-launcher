@@ -98,3 +98,70 @@ test('immediately entering the next settings section cannot activate the previou
   assert.equal(run('elementKey(selectedElement())'), 'banner');
   assert.equal(run('zone'), 'body');
 });
+
+test('only one HOME refresh runs, and a new publication time alone does not redraw', () => {
+  const { run } = launcher();
+  run(`let redraws = 0, requests = [];
+    rebuild = () => ++redraws;
+    Native.refreshHome = (channels, id) => requests.push(id);
+    refreshData(); refreshData();
+    window.lumaDataReady(1, JSON.stringify({feed:{v:2, at:1, cont:[]}, lumaOn:true}));
+    refreshData();
+    window.lumaDataReady(1, JSON.stringify({lumaOn:false}));
+    window.lumaDataReady(2, JSON.stringify({feed:{v:2, at:2, cont:[]}}));`);
+  assert.equal(run('requests.join()'), '1,2');
+  assert.equal(run('redraws'), 1);
+  assert.equal(run('lumaOn'), true);
+  run(`refreshData(); window.lumaDataReady(3, JSON.stringify({lumaOn:false}));`);
+  assert.equal(run('redraws'), 2);
+});
+
+test('an in-flight response cannot replace the menu or the target of an OK press', () => {
+  const { run } = launcher();
+  run(`let redraws = 0;
+    rebuild = () => ++redraws; Native.refreshHome = () => {};
+    refreshData(); mode = 'menu';
+    window.lumaDataReady(1, '{}');
+    mode = 'home'; resumeRefresh(); press = {};
+    window.lumaDataReady(2, '{}');`);
+  assert.equal(run('redraws'), 0);
+  run(`press = null; resumeRefresh(); window.lumaDataReady(3, '{"lumaOn":true}');`);
+  assert.equal(run('redraws'), 1);
+  assert.equal(run('pendingRefresh'), false);
+});
+
+test('removing a title stays in Continue even if the same item exists in Favorites', () => {
+  const { run } = launcher();
+  run(`rows = [{id:'cont',items:[{dataset:{focusKey:'luma:20'}}]},
+    {id:'favs',items:[{dataset:{focusKey:'luma:10'}}]}];
+    focus = (row, column) => { R = row; C = column; };
+    restoreFocus({row:'cont',key:'luma:10',c:0});`);
+  assert.equal(run('elementKey(selectedElement())'), 'luma:20');
+});
+
+test('all apps uses the rendered row height and scrolls the fifth row into view', () => {
+  const {run} = launcher();
+  run(`const grid = {style:{}}, box = {}, cells = Array.from({length:5}, () => ({
+    offsetHeight:214, cell:{dataset:{}, classList:{add(){},remove(){}},focus(){}}
+  }));
+  document.querySelector = s => s==='#all' ? box : grid;
+  box.querySelectorAll = () => cells;
+  for (const row of cells) row.querySelectorAll = () => [row.cell];
+  mode='all'; renderAll(); focus(3,0);`);
+  assert.equal(run('grid.style.transform'), 'translate3d(0,0px,0)');
+  run('focus(4,0)');
+  assert.equal(run('grid.style.transform'), 'translate3d(0,-214px,0)');
+});
+
+test('repeating OK opens one menu and never launches the app on release', () => {
+  const {run,key} = launcher();
+  run(`let opened=0, launched=0;
+    rows=[{id:'dock',items:[{dataset:{i:0}}]}];
+    ACTS=[{menu:()=>opened++,go:()=>launched++}];`);
+  key('keydown','Enter');
+  run('press.hold(); press.hold()');
+  key('keyup','Enter');
+  assert.equal(run('opened'),1);
+  assert.equal(run('launched'),0);
+  assert.equal(run('press'),null);
+});
