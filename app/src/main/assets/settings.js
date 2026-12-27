@@ -127,8 +127,16 @@ function modelsForRaw(id) {
   const dh = (() => { try { return !!N.isDefaultHome(); } catch { return false; } })(), hk = (() => { try { return !!N.homeKeyOn(); } catch { return false; } })();
   return [
     { t: 'head', text: 'Главный экран ТВ' },
-    { t: 'act', key: 'dhome', icon: 'tv', lab: 'Главный экран по умолчанию', sub: dh ? 'Luma Launcher открывается при включении ТВ и по кнопке «Домой»' : 'Сейчас главный экран другой. Нажмите OK и выберите «Luma Launcher» в списке', val: dh ? 'Включено' : 'Выбрать', vc: dh ? 'ok' : '', f: () => N && N.openHomeSettings() },
-    { t: 'act', key: 'hkey', icon: 'gear', lab: 'Кнопка «Домой» на пульте', sub: hk ? 'Служба включена: кнопка всегда открывает лаунчер' : 'На некоторых ТВ кнопка уходит в Google TV. Нажмите OK, откройте «Luma Launcher» в списке и включите службу', val: hk ? 'Включено' : 'Включить', vc: hk ? 'ok' : '', f: () => N && N.openAccessibility() },
+    { t: 'act', key: 'dhome', icon: 'tv', lab: 'Главный экран по умолчанию', sub: dh ? 'Android выбрал Luma Launcher. Кнопка пульта настраивается отдельно.' : 'Сейчас главный экран другой. Нажмите OK и выберите «Luma Launcher» в списке', val: dh ? 'Включено' : 'Выбрать', vc: dh ? 'ok' : '', f: () => N && N.openHomeSettings() },
+    { t: 'act', key: 'hkey', icon: 'gear', lab: 'Кнопка «Домой» на пульте', sub: hk ? 'Служба Luma подключена. Кнопка открывает главный экран.' : 'Служба не подключена. Нажмите OK для настройки или восстановления.', val: hk ? 'Включено' : 'Настроить', vc: hk ? 'ok' : '', f: () => {
+      if (!N) return;
+      if (N.homeKeyOn?.()) { N.openAccessibility(); return; }
+      openMenu('Настройка кнопки «Домой»', [
+        { t: 'Специальные возможности', f: () => N.openAccessibility() },
+        { t: 'Открыть карточку приложения', f: () => N.openLauncherInfo() },
+        { t: 'Закрыть' }
+      ], 'Включите службу Luma Launcher в специальных возможностях. Если переключатель заблокирован, проверьте доступ к ограниченным настройкам в карточке приложения. Если такого пункта нет, используйте восстановление кнопки в установщике Luma Launcher для Windows.');
+    } },
     { t: 'head', text: 'О лаунчере' },
     { t: 'info', key: 'v1', icon: 'grid', lab: 'Luma Launcher', sub: 'github.com/dmitrykirsh/luma-launcher', val: curVer('launcher') },
     { t: 'info', key: 'v2', icon: 'film', lab: 'Luma TV', sub: 'github.com/dmitrykirsh/luma-tv', val: curVer('luma') || 'не установлена' },

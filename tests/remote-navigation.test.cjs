@@ -26,6 +26,43 @@ function launcher() {
   return { calls, run, key, timers, intervals, context };
 }
 
+test('launcher updates warn before risking an active Home service and keep Cancel first', () => {
+  const {run, calls} = launcher();
+  run(`let dialog;
+    Native.homeKeyOn = () => true;
+    Native.installUpdate = (...args) => Native.openLuma(...args);
+    openMenu = (title, opts, help) => {dialog={title,opts,help}};
+    Object.assign(upd.launcher, {state:'available', url:'launcher.apk'});
+    updInstall('launcher')`);
+  assert.match(run('dialog.help'), /Домой/);
+  assert.equal(run('dialog.opts[0].t'),'Отмена');
+  run('dialog.opts[1].f()');
+  assert.match(run('dialog.help'), /Installer\.zip/);
+  assert.equal(calls.length, 0);
+  run("updInstall('launcher'); upd.launcher.url = 'new.apk'; dialog.opts[2].f()");
+  assert.equal(calls.length, 0);
+  run("updInstall('launcher'); dialog.opts[2].f(); dialog.opts[2].f()");
+  assert.deepEqual(calls, [['new.apk','launcher']]);
+  run("Object.assign(upd.luma, {state:'available', url:'tv.apk'}); updInstall('luma')");
+  assert.deepEqual(calls[1], ['tv.apk','luma']);
+});
+
+test('HOME role alone never implies a working button and returning from settings refreshes state', () => {
+  const {run} = launcher();
+  run(`let dialog, detail = 0, service = false, refreshed = false;
+    Native.isDefaultHome = () => true;
+    Native.homeKeyOn = () => service;
+    Native.openLauncherInfo = () => ++detail;
+    openMenu = (title, opts, help) => {dialog={title,opts,help}};
+    const button = () => modelsFor('about').find(m => m.key === 'hkey');
+    button().f(); dialog.opts[1].f();`);
+  assert.equal(run('detail'),1);
+  assert.match(run('button().sub'), /не подключена/);
+  run("service=true; mode='set'; setPage='about'; paintNet = () => {}; renderBody = keep => { refreshed = keep }; window.lumaResume()");
+  assert.equal(run('refreshed'),true);
+  assert.equal(run('button().val'),'Включено');
+});
+
 test('launcher routes typed and legacy title IDs as strings and separates Watch and Details', () => {
   const { calls, run } = launcher();
   run(`lumaOn = true; feed = { sections: { tm0: { items: [

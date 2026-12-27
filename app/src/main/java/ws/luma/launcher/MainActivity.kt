@@ -2,6 +2,8 @@ package ws.luma.launcher
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
@@ -514,10 +516,16 @@ class MainActivity : Activity() {
         /** Включена ли служба кнопки «Домой» (специальные возможности). */
         @JavascriptInterface fun homeKeyOn(): Boolean = try {
             val component = ComponentName(this@MainActivity, HomeKeyService::class.java)
-            val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-            Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 0 &&
-                enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
+            val manager = getSystemService(AccessibilityManager::class.java)
+            manager?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                ?.any { ComponentName.unflattenFromString(it.id) == component } == true
         } catch (_: Exception) { false }
+        @JavascriptInterface fun openLauncherInfo() {
+            runOnUiThread {
+                val screen = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                try { startActivity(screen) } catch (_: Exception) { openAccessibility() }
+            }
+        }
         /** Системный экран «Главный экран по умолчанию»: там выбирается Luma Launcher. */
         @JavascriptInterface fun openHomeSettings() { runOnUiThread { try { startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} } } }
         /** Системный экран «Специальные возможности»: там включается служба кнопки «Домой». */

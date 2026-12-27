@@ -491,11 +491,11 @@ function menuBackground(inert) {
   const targets = { home: ['#page', '#top'], all: ['#all'], set: ['#set'] }[saved?.mode] || [];
   for (const target of targets) $(target).inert = inert;
 }
-function openMenu(title, opts) {
+function openMenu(title, opts, description = '') {
   saved = { mode, rows, R, C };
   menuBackground(true);
   const box = $('#menu'); box.classList.remove('hidden');
-  box.innerHTML = `<div class="mb" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${opts.map((o, i) => `<button type="button" class="btn f${i ? '' : ' primary'}" tabindex="-1">${esc(o.t)}</button>`).join('')}</div>`;
+  box.innerHTML = `<div class="mb" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${description ? '<p>' + esc(description) + '</p>' : ''}${opts.map((o, i) => `<button type="button" class="btn f${i ? '' : ' primary'}" tabindex="-1">${esc(o.t)}</button>`).join('')}</div>`;
   const items = $$('.f', box); items.forEach((b, i) => { b._f = () => { closeMenu(); try { opts[i].f && opts[i].f(); } catch {} }; });
   rows = items.map((b, i) => ({ id: 'm' + i, items: [b] })); mode = 'menu'; focus(0, 0);
 }
@@ -658,8 +658,21 @@ async function updCheck(id) {
   else Object.assign(u, { state:'available', version:String(r.tag).replace(/^v/i, ''), url:r.url });
   updRefresh();
 }
-function updInstall(id) {
+function updInstall(id, confirmedUrl = null) {
   const u = upd[id]; if (!N || !u?.url || !['available', 'needperm', 'error'].includes(u.state)) return;
+  if (confirmedUrl !== null && confirmedUrl !== u.url) return;
+  // Android may clear accessibility access when replacing the launcher APK.
+  if (id === 'launcher' && confirmedUrl === null && N.homeKeyOn?.()) {
+    const url = u.url;
+    openMenu('Обновить Luma Launcher?', [
+      { t:'Отмена' },
+      { t:'Как обновить с компьютера', f: () => openMenu('Обновление с компьютера', [
+        { t:'Понятно' }
+      ], 'Откройте на компьютере github.com/dmitrykirsh/luma-launcher/releases/latest. Скачайте Luma-Launcher-Installer.zip, распакуйте и запустите Install-Luma-Launcher.bat. Выберите установку поверх текущей версии.') },
+      { t:'Продолжить на ТВ', f: () => updInstall('launcher', url) }
+    ], 'При установке с телевизора Android может отключить службу кнопки «Домой». Чтобы сохранить её, обновите лаунчер с компьютера через ADB.');
+    return;
+  }
   Object.assign(u, { state:'downloading', pct:0, err:'' });
   updRefresh();
   try { N.installUpdate(u.url, id); } catch {
@@ -715,7 +728,12 @@ window.lumaFocus = () => { try { if (mode === 'home' || mode === 'set') focus(R,
 window.lumaResume = () => {
   if (typeof updResume === 'function') updResume();
   paintNet();
-  if (mode === 'set') { try { bindSet(); } catch {} return; }
+  if (mode === 'set') {
+    // Re-read the service and role after returning from Android settings.
+    if (setPage === 'about') renderBody(true);
+    else bindSet();
+    return;
+  }
   if (mode !== 'home') return;
   refreshData();
   loadWeather();

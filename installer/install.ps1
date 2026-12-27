@@ -227,36 +227,99 @@ function Get-HomePkg {
     if ($m.Success) { return $m.Groups[1].Value }
     return ''
 }
-function Set-Default {
-    Head 'Домашний экран по умолчанию'
-    Say 'Лаунчер станет домашним экраном, а кнопка «Домой» на пульте будет открывать его.' 'White'
-    Say 'Для этого включается служба доступности лаунчера (на современных ТВ иначе кнопку «Домой» перехватывает система). Остальные службы доступности остаются включёнными.' 'DarkGray'
-    if (-not (YesNo 'Сделать Luma Launcher домашним экраном?' $true)) { Say 'Хорошо, лаунчер установлен, но домашним не назначен.' 'Yellow'; return }
-    Sh "cmd package set-home-activity $PkgLauncher/.MainActivity" | Out-Null
-    $cur = (Sh 'settings get secure enabled_accessibility_services').Trim()
-    if ($cur -notmatch [regex]::Escape($Svc)) {
-        $new = if ($cur -eq '' -or $cur -eq 'null') { $Svc } else { "${cur}:$Svc" }
+function Get-HomeServiceState {
+    $raw = (Sh 'settings get secure enabled_accessibility_services').Trim()
+    $flag = (Sh 'settings get secure accessibility_enabled').Trim()
+    # Не записываем в настройки ошибку adb или произвольный текст из вывода shell.
+    if ($flag -notin '0','1','null') { return $null }
+    if (-not $raw) {
+        # После отключения последней службы Android иногда возвращает пустую строку.
+        $probe = (Sh 'settings get secure enabled_accessibility_services && echo LUMA_READ_OK').Trim()
+        if ($probe -cne 'LUMA_READ_OK') { return $null }
+        $raw = 'null'
+    }
+    $services = @()
+    if ($raw -ne 'null') {
+        $services = @($raw -split ':' | Where-Object { $_ })
+        foreach ($entry in $services) {
+            if ($entry -notmatch '^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$') { return $null }
+        }
+    }
+    $other = @($services | Where-Object { $_ -cne $Svc -and $_ -cne "$PkgLauncher/.HomeKeyService" })
+    return [pscustomobject]@{ Services = $services; Other = $other; Listed = $services.Count -gt $other.Count; Enabled = $flag -eq '1' }
+}
+
+function Get-HomeRestriction {
+    $result = Sh "appops get $PkgLauncher ACCESS_RESTRICTED_SETTINGS"
+    if ($result -match '(?im)^\s*ACCESS_RESTRICTED_SETTINGS:\s*(allow|deny|ignore)\b') { return $Matches[1].ToLowerInvariant() }
+    return ''
+}
+
+function Repair-HomeButton {
+    Head 'Восстановить кнопку «Домой»'
+    if (-not (Pkg-Version $PkgLauncher)) { Say 'Luma Launcher не найден. Проверьте подключение и наличие приложения на ТВ.' 'Yellow'; return $false }
+    $state = Get-HomeServiceState
+    if (-not $state) { Say 'Не удалось прочитать список служб. Настройки не изменены.' 'Yellow'; return $false }
+    $restriction = Get-HomeRestriction
+    $restricted = $restriction -in 'deny','ignore'
+    if ($state.Enabled -and $state.Listed -and -not $restricted) {
+        Say 'Служба уже включена в настройках. Проверьте кнопку «Домой» на пульте.' 'Green'
+        return $true
+    }
+    Say 'Служба специальных возможностей Luma Launcher получает события клавиш пульта и смены окон Google TV. Она перехватывает «Домой» и открывает Luma Launcher.' 'White'
+    Say 'Разрешайте это только на своём ТВ и только для доверенной версии приложения. Выключить службу можно в специальных возможностях ТВ.'
+    if ($Auto -or -not (YesNo 'Вы владелец ТВ и разрешаете включить эту службу Luma Launcher?' $false)) {
+        Say 'Служба не включена. Для восстановления подтвердите действие вручную в пункте 4.' 'Yellow'
+        return $false
+    }
+    if ($restricted) {
+        Say 'Android ограничил доступ приложения к защищённым настройкам. Для включения службы нужно разрешить ограниченные настройки для всего приложения Luma Launcher (ws.luma.launcher).' 'Yellow'
+        if (-not (YesNo 'Разрешить ограниченные настройки только для ws.luma.launcher?' $false)) {
+            Say 'Ограничение оставлено. Настройки не изменены.' 'Yellow'
+            return $false
+        }
+    }
+    # После диалога перечитываем список, чтобы сохранить изменения других служб.
+    $state = Get-HomeServiceState
+    if (-not $state -or (-not $state.Enabled -and $state.Other.Count)) {
+        Say 'Для сохранения состояния других служб включите Luma Launcher вручную в специальных возможностях ТВ.' 'Yellow'
+        return $false
+    }
+    if ($restricted) {
+        Sh "appops set $PkgLauncher ACCESS_RESTRICTED_SETTINGS allow" | Out-Null
+        if ((Get-HomeRestriction) -ne 'allow') {
+            Say 'Android не подтвердил разрешение. Проверьте карточку Luma Launcher в настройках приложений на ТВ.' 'Yellow'
+            return $false
+        }
+    }
+    if (-not $state.Listed) {
+        $new = ($state.Services + @($Svc)) -join ':'
         Sh "settings put secure enabled_accessibility_services '$new'" | Out-Null
     }
-    Sh 'settings put secure accessibility_enabled 1' | Out-Null
+    if (-not $state.Enabled) { Sh 'settings put secure accessibility_enabled 1' | Out-Null }
+    Start-Sleep -Milliseconds 900
+    $check = Get-HomeServiceState
+    $ok = $check -and $check.Listed -and $check.Enabled -and ((Get-HomeRestriction) -notin 'deny','ignore')
+    foreach ($entry in $state.Other) { if ($check.Other -cnotcontains $entry) { $ok = $false } }
+    if (-not $ok) {
+        if ($restricted) { Sh "appops set $PkgLauncher ACCESS_RESTRICTED_SETTINGS $restriction" | Out-Null }
+        Say 'Включение службы не подтверждено. Проверьте Luma Launcher в специальных возможностях ТВ.' 'Yellow'
+        return $false
+    }
+    Say 'Служба включена в настройках. Нажмите «Домой» на пульте и проверьте, что открывается Luma Launcher.' 'Green'
+    return $true
+}
+
+function Set-Default {
+    Head 'Домашний экран по умолчанию'
+    Say 'Для службы кнопки «Домой» установщик отдельно запросит ваше согласие.' 'White'
+    if (-not (YesNo 'Сделать Luma Launcher домашним экраном?' $true)) { Say 'Хорошо, лаунчер установлен, но домашним не назначен.' 'Yellow'; return }
+    Sh "cmd package set-home-activity $PkgLauncher/.MainActivity" | Out-Null
+    Repair-HomeButton | Out-Null
     $homePkg = Get-HomePkg
     if ($homePkg -eq $PkgLauncher) { Say 'Android назначил Luma Launcher домашним экраном.' 'Green' }
     elseif (-not $homePkg) { Say 'Команда выполнена, но проверить назначение на этой версии Android нельзя. Нажмите «Домой» на пульте: должен открыться Luma Launcher.' 'Yellow' }
     else { Say "Система пока считает домашним экраном $homePkg. Нажмите «Домой» на пульте; если откроется не лаунчер, выберите Luma Launcher в настройках ТВ (Приложения → Домашний экран)." 'Yellow' }
-    # Некоторые прошивки выдают роль HOME, но продолжают открывать Google TV.
-    # После установки APK Android может отклонить включение службы без ошибки ADB.
-    Start-Sleep -Milliseconds 900
-    $enabled = ((Sh 'settings get secure enabled_accessibility_services').Trim() -split ':')
-    $serviceOn = ($enabled -contains $Svc -or $enabled -contains "$PkgLauncher/.HomeKeyService") -and
-        (Sh 'settings get secure accessibility_enabled').Trim() -eq '1'
-    $resolved = Sh 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME'
-    if (-not $serviceOn) {
-        Say 'Служба кнопки «Домой» не включилась. Откройте на ТВ настройки специальных возможностей и включите Luma Launcher. Если Android ограничил доступ, проверьте разрешения в карточке приложения.' 'Yellow'
-    } elseif ($resolved -match 'launcherx/|setupwraith/') {
-        Say 'Прошивка запускает системный экран. Служба Luma включена. Проверьте кнопку «Домой» на пульте.' 'Yellow'
-    } else {
-        Say 'Служба кнопки «Домой» включена. Проверьте переход с пульта.' 'DarkGray'
-    }
     Sh "am start -n $PkgLauncher/.MainActivity" | Out-Null
 }
 
@@ -305,10 +368,18 @@ if (-not $Action) {
         Say '  1) Установить или обновить Luma Launcher'
         Say '  2) Вернуть Google-лаунчер по умолчанию (Luma Launcher останется на ТВ)'
         Say '  3) Удалить Luma Launcher и вернуть Google-лаунчер'
+        Say '  4) Восстановить кнопку «Домой» без переустановки'
         $Action = Ask 'Что делаем' '1'
     }
 }
+if ($Action -notin '1','2','3','4') { Die 'Выберите пункт от 1 до 4.' }
 Connect-Tv
+if ($Action -eq '4') {
+    $ok = Repair-HomeButton
+    if (-not $Auto) { Read-Host 'Нажмите Enter, чтобы закрыть' | Out-Null }
+    if (-not $ok) { exit 1 }
+    exit 0
+}
 if ($Action -eq '2' -or $Action -eq '3') { Rollback ($Action -eq '3'); Say ''; Say 'Готово.' 'Green'; if (-not $Auto) { Read-Host 'Нажмите Enter, чтобы закрыть' | Out-Null }; exit 0 }
 Ensure-Luma
 Install-Launcher

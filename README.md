@@ -25,12 +25,12 @@
 
 1. Скачайте `Luma-Launcher-Installer.zip` из [релизов](https://github.com/dmitrykirsh/luma-launcher/releases/latest), распакуйте и запустите `Install-Luma-Launcher.bat`.
 2. Как включить отладку на ТВ и где взять IP и порт: [installer/README.md](installer/README.md).
-3. Дальше обновления ставятся прямо из настроек лаунчера (Настройки → Обновления).
+3. Обновления доступны в разделе «Данные и обновления». Если после установки с ТВ Android отключает службу «Домой», обновляйте лаунчер через пункт 1 установщика для Windows. Пункт 4 восстанавливает кнопку без переустановки APK. [Подробная инструкция](installer/README.md).
 
 Вручную, без установщика:
 ```bash
 adb connect <IP-ТВ>:5555
-adb install -r -g Luma-Launcher-0.6.6.apk
+adb install -r -g Luma-Launcher-0.6.7.apk
 adb shell pm grant ws.luma.launcher android.permission.READ_TV_LISTINGS
 bash tools/set-default.sh     # назначить домашним и включить службу кнопки «Домой»
 ```
